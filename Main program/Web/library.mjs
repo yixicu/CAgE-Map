@@ -9,6 +9,7 @@ import { contactWeight } from '../Trilium/packages/trilium-core/src/services/kno
 import { observeContacts } from '../Trilium/packages/trilium-core/src/services/knowledge/organization.ts';
 import { prove } from '../Trilium/packages/trilium-core/src/services/knowledge/inference.ts';
 import { validate } from './catalog.mjs';
+import { compareHypotheses } from './lens-comparison.mjs';
 import { snapshot,planImport,databasePackage } from './exchange.mjs';
 import { example } from './sample.mjs';
 
@@ -217,7 +218,7 @@ function companion(model) {
     }
     return best;
 }
-function graph(args,web=false,discover=false) {
+function graph(args,web=false,discover=false,compare=false) {
     const {given=[],predicateFilter,lens='whole',id,limit=6,radius=3,relief=false}=args;
     count(limit);
     const {total,local,visible}=windowFor(id,web,count(radius,1,12));
@@ -247,19 +248,29 @@ function graph(args,web=false,discover=false) {
         if (subject!==object && (!predicateFilter||predicateFilter.includes(predicate)) && evaluate(conditions)==='met')
             facts.push({id,subject,object,predicate,weight,confidence});
     }
-    const snapshot=structure(lens,facts);
-    const {model}=snapshot;
     if (discover) {
         check(nodes.some(n=>n.id===id),'Node unavailable');
-        // Only reuse a result after fresh authorization and the full two-way exclusion mask.
-        // The structural key above already accounts for all eligible evidence and its weights.
-        const key=createHash('sha256').update(JSON.stringify([args,graphic.map(e=>[e.subject,e.object])])).digest('hex');
-        if (snapshot.last?.key!==key) snapshot.last={key,result:model.hypotheses(args,graphic)};
-        const {result}=snapshot.last;
-        const proofIds=new Set(result.items.flatMap(row=>row.examples.flatMap(w=>w.evidence)));
-        const evidence=facts.filter(f=>proofIds.has(f.id));
-        return {id,lens,total,local,observed:nodes.length,rounds:[0,...model.rounds],...result,evidence};
+        const exclusion=graphic.map(e=>[e.subject,e.object]);
+        function report(view,query) {
+            const snapshot=structure(view,facts);
+            const {model}=snapshot;
+            // Fresh authorization and the full two-way exclusion mask are required
+            // independently of any previously cached structural result.
+            const key=createHash('sha256').update(JSON.stringify([query,exclusion])).digest('hex');
+            if (snapshot.last?.key!==key) snapshot.last={key,result:model.hypotheses(query,graphic)};
+            const {result}=snapshot.last;
+            const proofIds=new Set(result.items.flatMap(row=>row.examples.flatMap(w=>w.evidence)));
+            const evidence=facts.filter(f=>proofIds.has(f.id));
+            return {id,lens:view,total,local,observed:nodes.length,rounds:[0,...model.rounds],...result,evidence};
+        }
+        if (!compare) return report(lens,args);
+        const {leftLens,rightLens,...rest}=args;
+        const query={...rest,round:0,destinationRound:0};
+        const left=report(leftLens,query);
+        return compareHypotheses(left,leftLens===rightLens?left:report(rightLens,query));
     }
+    const snapshot=structure(lens,facts);
+    const {model}=snapshot;
     const auto=model.summary?.recommended??0;
     let {round=web?0:auto,destinationRound=round}=args;
     if (web&&args.autoScale) round=destinationRound=relief?0:auto;
@@ -585,6 +596,7 @@ function run(name,args,owner) {
         case 'locate': return store.locateKnowledge(scope(),owner,id,view(args),{limit:count(limit??5),tolerance:.001,lens:args.lens});
         case 'observe': return graph(args);
         case 'hypotheses': return graph(args,owner.canReview,true);
+        case 'compareHypotheses': return graph(args,false,true,true);
         case 'reason': return proofs(args);
         case 'pending': return proposals(owner,args);
         case 'remove': return remove(args,owner);

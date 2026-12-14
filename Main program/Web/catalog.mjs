@@ -7,6 +7,7 @@ const quantity={type:'object',additionalProperties:false,required:['scope','name
     properties:{scope:str,name:str,value:bool,unit:str,min:num,max:num,openMin:bool,openMax:bool},
     oneOf:[{required:['value'],not:{anyOf:['unit','min','max','openMin','openMax'].map(k=>({required:[k]}))}},
         {required:['unit'],not:{required:['value']},anyOf:[{required:['min']},{required:['max']}]}]};
+const comparisonLens={type:'string',enum:['whole','roles','strength','foundations','applications']};
 const terms={type:'array',items:quantity,description:'AND. e.g. [{"scope":"medium","name":"uniform","value":true}]'};
 const fields={
     id,requestId:{...id,description:'Stable retry ID. Reuse only with identical input.'},subject:id,object:id,target:id,
@@ -24,6 +25,7 @@ const fields={
     viaRound:int(0,1e9),radius:int(1,12),
     method:{type:'string',enum:['interfaces','context','analogy']},
     includeWeak:{type:'boolean',description:'Include tentative leads. Candidates never constitute proof.'},
+    leftLens:comparisonLens,rightLens:comparisonLens,
     lens:{type:'string',enum:['whole','roles']},dryRun:bool,direction:{type:'string',enum:['forward','both','reverse']}
 };
 
@@ -42,6 +44,7 @@ function tool(name,purpose,required,optional,result) {
         properties.lens={...properties.lens,description:'The organizational lens. Leave rounds unspecified to sample scales, or pin either endpoint.'};
         properties.viaRound={...fields.viaRound,description:'Intermediate level for interfaces, or outer level for context. Not used by analogy.'};
     }
+    if (name==='compareHypotheses') properties.limit=int(1,40);
     if (name==='read') properties.limit=int(1,64000);
     if (['search','neighbors','pending'].includes(name)) properties.limit=int(1,500);
     return {name,description:purpose+' → '+result,inputSchema:{type:'object',properties,
@@ -59,6 +62,7 @@ export const tools = [
     tool('observe','观察节点所在的组织与跨层流','id','round destinationRound lens given predicateFilter limit','层次、成员、流、预测和可追溯的相似候选'),
     tool('reason','解释已登记的联合前提','id','given','语句和可追溯的证明状态'),
     tool('hypotheses','Find unlinked nodes or groups for review only','id','lens round destinationRound viaRound method includeWeak given predicateFilter limit radius','Ranked leads by method, levels, controls and verified evidence IDs. No inference or write.'),
+    tool('compareHypotheses','Compare two views of candidate links at the node scale','id leftLens rightLens','method includeWeak given predicateFilter limit radius','Per-view ranked leads and witnesses. Missing rank is not a rejection. No writes.'),
     tool('locate','预估新节点的位置','id','given limit lens','锚点、跨层位置和建议'),
     tool('pending','列出本通道待审提案','','offset limit','待审对象和版本'),
     tool('create','提交新节点，可附带最多 64 条指向正式节点或本通道已提交待审节点的关系',note,facets+' anchor relation basis links','待审批次与节点 ID'),

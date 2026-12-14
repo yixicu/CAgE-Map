@@ -49,6 +49,7 @@ CLI 可用 `命令 首参数 --参数 值`，或 `命令 -` 从标准输入读�
 |`suggest`|找邻近点 `id [scale, given, predicateFilter, limit]`|可达分数、路径、并列|
 |`observe`|比较尺度 `id [round, destinationRound, lens, given, predicateFilter, limit]`|可选层、单元、流、预测与局部范围|
 |`hypotheses`|找无直接关系的候选 `id [lens, method, round, destinationRound, viaRound, includeWeak, given, predicateFilter, radius, limit]`|`items` 两端成员和各尺度记录、`evidence` 原始关系、`weakCount` 与搜索范围|
+|`compareHypotheses`|对照两个视角的节点级候选 `id leftLens rightLens [method, includeWeak, given, predicateFilter, limit, radius]`|`left`、`right` 保留候选及证据，`matches` 对齐返回排名|
 |`reason`|解释 `id [given]`|正式语句、前提和证明轨迹。`unregistered` 表示没有登记形式语句|
 |`locate`|预估位置 `id [given, lens, limit]`|锚点、候选、层次及组织投影|
 |`pending`|查本通道提案 `[offset, limit]`|待审对象、版本与总数|
@@ -104,3 +105,11 @@ CLI 可用 `命令 首参数 --参数 值`，或 `命令 -` 从标准输入读�
 - 例如 `conditions[0].value` 误写为数字 1，会返回 `{"error":"Invalid conditions[0].value","field":"conditions[0].value","expected":"boolean"}`。改成 JSON 布尔值 `true`。`tags` 传 JSON 数组。遇到 `Unknown tag` 时用 `vocabulary` 重新选值，缺词请人工在节点编辑器随保存新建，或在 `Settings → Vocabulary` 登记。错误字段 `links[0].basis` 表示第一条新关系缺少合格的依据。
 - `create` 的 `anchor`、`relation`、`basis` 成组填写，与 `links` 互斥。`link` 两端都可用本图已审核 ID 或本通道的待审节点 ID。找不到目标时先查 `pending`。请求已成功且要改内容时使用新 `requestId`。版本冲突先重新 `read`。
 - 继承待审线可在网页核对。`neighbors`、正式路径和组织流只读取已审核的关系。`pending` 只列本通道有权查看的提案。agent 没有批量或逐项通过的权限。
+
+### 对照两种编排视角
+
+```text
+kg compareHypotheses fourier --leftLens whole --rightLens foundations --includeWeak true
+```
+
+两侧只读取同一个已审核的查询窗口，使用相同条件和过滤器。当前仅固定源和目标到节点层（第 0 轮）；两个视角的内部搜索仍可能选取不同的证据尺度。每侧保留自己的证据、搜索限制和告警。`matches` 按有向的成员对和候选方法对齐，排名从 1 起。空排名只表示本次未返回，不能视为反证；原始分数不跨视角相减。此命令不写入正式关系或待审提案。

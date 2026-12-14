@@ -1,6 +1,8 @@
 # CAgE Map
 
-Windows x64 上的本地知识图谱。可以用 Markdown 和 LaTeX 记录定义、推导与适用条件，按关系和观测尺度探索节点之间的联系。人工和本机 agent 共用同一座图库，agent 的修改进入人工审核队列。
+Built from Trilium and Ontosphere. 
+
+本地知识图谱。可以用 Markdown 和 LaTeX 记录定义、推导与适用条件，按关系和观测尺度探索节点之间的联系。人工和本机 agent 共用同一座图库，agent 的修改进入人工审核队列。Automatically detect possible connections.
 
 ## 安装
 

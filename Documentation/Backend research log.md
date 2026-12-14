@@ -37,3 +37,9 @@
 同一个四节点链的两种分组都有一条宏观连接，但只有内外分组保留动态；切成相邻的两半时，同组节点跨组速率分别为 0 和 1。这是对给定模型和合成样例的验证，不是物理发现、自动找出分组、或知识图谱推理。在 64 个小型随机有向图上与独立稠密实现逐项一致；也校验了重排、孤立状态、平行边、误差容差。运行 `node --test "Test Scripts/"*.test.mjs` 共 24 项通过。
 
 可复现的独立基准：`node "Test Scripts/benchmark-lumpability.mjs"`。同一台 Linux 云环境、Node 24.24.0，20,000 个状态/转移、2,000 个组，本次冷启动调用 53 ms，同进程 24 次调用 p50/p95 为 23/56 ms，基准进程峰值约 235 MiB。另一次同形试跑更快，说明环境抖动明显；先把数字当作量级，不宣称相对基线提速或真实图库开销。基准含正例和单边速率扰动的反例。
+
+## 小更新 03 · 在独立 SQLite 库上验证实际入口
+
+修正前一轮的验证缺口：限制 pnpm 安装的工作区范围和并发后，Debian 13 云环境以 Node 24.24.0、pnpm 12.28.0 成功启动本地服务；初次全工作区安装的传输失败并未修改依赖锁。仓库和锁定子模块均在自有环境，没有访问用户电脑，也没有使用真实知识库。
+
+准备锁定 Trilium 子模块、应用 Knowledge overlay，并在 Trilium 目录安装服务端及依赖（`pnpm --filter '@triliumnext/server...' install --frozen-lockfile --ignore-scripts --network-concurrency=5`）。然后从仓库根目录执行 `node "Test Scripts/smoke-lens-comparison.mjs"`。脚本启动随机本地端口和独立合成图库；验证 CLI 与正式 MCP `tools/call` 返回完全一致、两侧均与原来的单视角查询一致，运行前后待审提案和傅里叶节点的显式关系不变。两侧分别返回 2、3 个候选。这个验证不覆盖 Windows 安装包或大图端到端延迟。

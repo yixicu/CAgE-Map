@@ -120,7 +120,9 @@ function editor() {
         toggle('hover',L('Preview links on hover','悬停预览内链'))
     ])+section(L('Markdown','编辑器'),[
         slider('editorSize',L('Editor text size','编辑字号'),12,22,1,' px'),
-        toggle('preview',L('Live preview on desktop','宽屏实时预览'))
+        toggle('preview',L('Live preview on desktop','宽屏实时预览')),
+        toggle('latexHints',L('LaTeX suggestions','LaTeX 输入候选')),
+        toggle('latexBrackets',L('Close math brackets on Enter','回车补齐公式括号'))
     ])+`<article class="reader-sample">${L('A Fourier transform expresses a signal in terms of its frequencies.','傅里叶变换将信号分解到不同的频率分量上。')}</article>`;
 }
 

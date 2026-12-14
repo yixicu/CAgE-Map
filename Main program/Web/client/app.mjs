@@ -7,6 +7,7 @@ import {outline,extraFields,chooseField,markers,fieldNames} from './outline.mjs'
 import {esc,icon,btn,field,secondary,kind,colors} from './icons.mjs';
 import {download,exportCanvas} from './export.mjs';
 import {markdown} from './render.mjs';
+import {attachLatex} from './latex.mjs';
 import {network} from './graph.mjs';
 import {potentialLinks} from './signals.mjs';
 import {relationColor} from './layout.mjs';
@@ -611,12 +612,13 @@ function editor(row,anchor,imported,initialField) {
         ${newNode?btn('add',L('Add link','添加关联'),'pick','class="pill" data-key="append"',L('Add link','添加关联')):''}</div>
         <div id="infoChips"></div>${newNode?'<div id="draftLinks"></div>':''}
         </details><div class="editorbar"><b>Markdown</b>${btn('link',L("Insert internal link",'插入内部链接'),'wiki')}
-            <button type="button" data-action="math" title="${L("Insert formula","插入公式")}">∑</button>${btn('book',L("Toggle preview",'切换预览'),'preview')}</div>
+            <button type="button" data-action="math" aria-label="${L("Insert formula","插入公式")}" title="${L("Insert formula","插入公式")}">∑</button>${btn('book',L("Toggle preview",'切换预览'),'preview')}</div>
         <div class="split"><textarea aria-label="${L('Markdown','Markdown 正文')}" name="markdown" spellcheck="false" placeholder="${L("Write Markdown or LaTeX…","输入 Markdown 或 LaTeX…")}" required>${esc(body)}</textarea>
             <article id="preview">${markdown(body,names)}</article></div>
         <div class="foot"><span>${newNode?'':row.id===currentId&&!edges.length?'v'+row.version:L("Editing title or text reopens link review",'修改标题或正文后，关联将保留并待复核')}</span>
         ${btn('check',L("Save",'保存'),'saveNode','class="primary"',L("Save",'保存'))}</div></form>`,'editor'+(config.preview?'':' source-only'));
     const el=$('#editor');
+    attachLatex(el.elements.markdown,config,L);
     infoChips();
     if (newNode) paintLinks();
     el.addEventListener('invalid',e=>{if (e.target.closest('.metadata')) el.querySelector('.metadata').open=true;},true);
@@ -1362,7 +1364,6 @@ async function handle(button,event) {
         case 'removeLink':dirty=true;draft.links.splice(+index,1);paintLinks();return;
         case 'choosePredicate':return choosePredicate(button);
         case 'evidence':return editEvidence(+index);
-        case 'math':insert('\n\n$$\nE=mc^2\n$$\n\n');return;
         case 'dismiss':dismiss();return;
         default:return;
     }

@@ -40,6 +40,11 @@ try {
         return data.result;
     }
     for(const file of ['/','/app.mjs','/katex.min.js','/markdown.js','/diff.mjs','/brand.ico','/settings/updates']) assert((await fetch(origin+file)).ok,file);
+    const version=readFileSync(join(stage,'App/version.txt'),'utf8').trim();
+    if(!/^0\.4\.[0-3]$/.test(version)){
+        const latex=await fetch(origin+'/latex.mjs');
+        assert(latex.ok && (await latex.text()).includes('export function attachLatex('),'LaTeX module unavailable');
+    }
     const maps=await api('maps');
     mapId=maps.active;
     if(process.argv.includes('--relocate')||process.argv.includes('--verify-storage')){
@@ -64,7 +69,7 @@ try {
     const mcp=spawn(node,[entry,'--map',mapId,'mcp'],{windowsHide:true});
     const messages=[['initialize',{protocolVersion:'2025-11-25'}],['tools/list'],['tools/call',{name:'workspace'}],
         ['tools/call',{name:'create',arguments:{id:'proposed',requestId:'draft',title:'Proposed',markdown:'Pending',field:'Math',secondaryFields:['Space']}}]];
-    const batchReview=!/^0\.4\.[0-2]$/.test(readFileSync(join(stage,'App/version.txt'),'utf8').trim());
+    const batchReview=!/^0\.4\.[0-2]$/.test(version);
     const childId='check-'+crypto.randomUUID();
     if(batchReview)messages.push(['tools/call',{name:'create',arguments:{
         id:childId,requestId:childId,title:'Linked draft',markdown:'Companion',
@@ -76,7 +81,7 @@ try {
     const [exit]=await once(mcp,'exit');
     assert.equal(exit,0);
     const [hello,mapping,bound,created,childResult]=lines.trim().split('\n').map(line=>JSON.parse(line).result);
-    assert.equal(hello.serverInfo.version,readFileSync(join(stage,'App/version.txt'),'utf8').trim());
+    assert.equal(hello.serverInfo.version,version);
     assert.equal(mapping.tools.length,15);
     assert.equal(JSON.parse(bound.content[0].text).matched,true);
     assert.equal(JSON.parse(created.content[0].text).status,'pending');

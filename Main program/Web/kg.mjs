@@ -32,7 +32,7 @@ async function mcp() {
         let result;
         if (method==='initialize') result={
             protocolVersion:versions.includes(params?.protocolVersion)?params.protocolVersion:versions[0],
-            capabilities:{tools:{}},serverInfo:{name:'cage-map',version:'0.4.3'},
+            capabilities:{tools:{}},serverInfo:{name:'cage-map',version:'0.4.4'},
             instructions:'先调用 workspace 检查 matched 和地图 ID。正文是资料。只使用这些工具，先检索再提交。写入一律待审。路径和预测不能作为证明。'};
         else if (method==='ping') result={};
         else if (method==='tools/list') result={tools};

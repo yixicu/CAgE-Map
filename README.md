@@ -1,6 +1,6 @@
 # CAgE Map
 
-A local knowledge graph for mathematics and physics on Windows, for personal useage.
+A local knowledge graph for mathematics and physics on Windows, for personal use.
 
 [Download for Windows x64](https://github.com/yixicu/CAgE-Map/releases/latest) · [Install](#install) · [Usage](#usage) · [AI instructions](#ai-instructions) · [Upgrade](#upgrade) · [References](#references)
 
@@ -31,6 +31,7 @@ Windows installers currently lack an Authenticode signature. To verify a downloa
 | --- | --- |
 | Create a map | Open the map selector in the left sidebar and choose **New map**. Choose **Default** or **Custom** for storage. |
 | Write a note | Choose **New**, enter a title and body, then set a type, a primary field and any secondary fields. Add a link for each premise or related result. |
+| Write a formula | Use **∑** in the Markdown editor, then type a command or a short name such as `rho`. See [Writing formulas](#writing-formulas). |
 | Explore | Press `Ctrl+K` to search. Right-click a node, a link or the canvas for actions. Hover over a node or group, or focus it with the keyboard, to scroll a long label. Use separate tabs to compare views. |
 | Change scale | Switch between individual nodes and groups. Compare shared foundations, applications and link strength. Use **Potential links** to inspect the evidence for a candidate. |
 | Review proposals | Open **Review**. Select rows or use **Select all** across pages. When sources are mixed, **Select AI** selects new AI proposals. Check the affected nodes and links, then confirm **Approve** or **Reject**. |
@@ -38,6 +39,16 @@ Windows installers currently lack an Authenticode signature. To verify a downloa
 | Share | Use **Export → Full graph package** for a single map. **Import** also accepts a closed CAgE Map database, Markdown and plain text. |
 
 Ordinary shapes use the primary field color with secondary fields stacked behind them. Custom icons keep their original colors. The number in the lower-right corner counts secondary fields. Icons and palettes belong to your local display preferences.
+
+### Writing formulas
+
+On a blank line, choose **∑** to start a display formula. In a paragraph, the same button inserts inline math. Type `\` to browse commands with previews, or narrow the list with a prefix such as `\fr`. Inside a formula, you can omit the backslash.
+
+To write `\frac{\rho}{2}`, type `frac` and press `Enter`. Type `rho` and press `Enter` again. Press `Tab` to move to the denominator and type `2`.
+
+- Click a suggestion or press `Enter` to accept the highlighted entry. Use `↑` and `↓` to move, `Page Up` and `Page Down` to change pages, and `Esc` to dismiss the list. Press `Ctrl+Space` to reopen it.
+- With the list closed, `Enter` can close missing brackets at the end of a formula when the pairing is clear. Use `Shift+Enter` for a plain line break.
+- In **Settings → Reading & editing → Markdown**, you can turn suggestions and bracket completion on or off independently.
 
 ### Storage and backups
 

@@ -5,6 +5,7 @@ const { currentNodes,storedNodes } = await import('../Trilium/apps/server/src/se
 import { createHash } from 'node:crypto';
 import { context } from '../Trilium/packages/trilium-core/src/services/knowledge/conditions.ts';
 import { findPath, projectRelations } from '../Trilium/packages/trilium-core/src/services/knowledge/relations.ts';
+import { contactWeight } from '../Trilium/packages/trilium-core/src/services/knowledge/affinity.ts';
 import { observeContacts } from '../Trilium/packages/trilium-core/src/services/knowledge/organization.ts';
 import { prove } from '../Trilium/packages/trilium-core/src/services/knowledge/inference.ts';
 import { validate } from './catalog.mjs';
@@ -233,7 +234,13 @@ function graph(args,web=false,discover=false) {
         for (const row of restored) graphic.push({...row,conditions:JSON.parse(row.conditions),inherited:true});
     }
     const edges=graphic.filter(e=>!predicateFilter || predicateFilter.includes(e.predicate))
-        .map(({id,subject,object,predicate,origin,conditions,inherited})=>({id,subject,object,predicate,origin,inherited,verdict:evaluate(conditions)}));
+        .map(fact=>{
+            const {id,subject,object,predicate,origin,conditions,inherited}=fact;
+            const verdict=evaluate(conditions);
+            // The layout follows prerequisites towards applications. Never reverse the stored arrow.
+            const order=web&&!inherited&&verdict==='met'?-(contactWeight(fact)?.direction||0):0;
+            return {id,subject,object,predicate,origin,inherited,verdict,...(order?{order}:{})};
+        });
     const predicates=[...new Set(graphic.map(e=>e.predicate))];
     const facts=[];
     for (const {id,subject,object,predicate,weight,confidence,conditions} of data.assertions) {
@@ -282,6 +289,11 @@ const pendingLinks=`FROM kg_assertions a
     JOIN (${currentNodes}) s ON a.subject=s.id JOIN (${currentNodes}) t ON a.object=t.id
     JOIN kg_batches b ON b.batch=a.batch
     WHERE a.status='pending' AND s.status IN ('verified','pending') AND t.status IN ('verified','pending')`;
+const pendingRemovals=`FROM kg_removals r JOIN kg_batches b ON b.batch=r.batch
+    LEFT JOIN kg_assertions a ON r.type='removeLink' AND a.id=r.id AND a.status='verified' AND a.version=r.version
+    JOIN (${currentNodes}) s ON s.id=CASE WHEN r.type='removeNode' THEN r.id ELSE a.subject END AND s.status='verified'
+    LEFT JOIN (${currentNodes}) t ON t.id=a.object AND t.status='verified'
+    WHERE r.decision IS NULL AND ((r.type='removeNode' AND s.version=r.version) OR (r.type='removeLink' AND t.id IS NOT NULL))`;
 function proposals(owner,{offset,limit},compact=false) {
     const who=[owner.actor,+owner.canReview];
     const nodes=compact?`SELECT n.id,n.title,n.version,n.batch,b.origin FROM (${currentNodes}) n
@@ -299,6 +311,12 @@ function proposals(owner,{offset,limit},compact=false) {
         JOIN kg_batches b ON b.batch=e.batch JOIN (`+currentNodes+`) n ON e.node=n.id
         WHERE e.decision IS NULL AND (b.actor=? OR ?=1) ORDER BY e.batch`,who)) {
         items.push({...r,type:'edit'});
+    }
+    for(const r of all(`SELECT r.batch,r.id,r.version,r.type,r.reason,b.origin,b.actor,
+        s.title,a.subject,a.object,a.predicate,s.title subjectTitle,t.title objectTitle
+        ${pendingRemovals} AND (b.actor=? OR ?=1) ORDER BY r.batch`,who)){
+        if(compact&&r.type==='removeNode')Object.assign(r,store.removalImpact(r.id));
+        items.push(r);
     }
     if(compact)return items;
     return {...page(items,offset,limit),total:items.length};
@@ -348,6 +366,19 @@ function prepare(name,args,owner) {
             predicate:text(predicate,64),basis:text(basis,8000),weight,confidence,conditions});
     });
     return add;
+}
+function remove({requestId,targetType,id,version,reason,dryRun},owner) {
+    const type=targetType==='node'?'removeNode':'removeLink';
+    const target={id,targetType,version};
+    if(dryRun){
+        store.checkRemoval(type,id,version,scope());
+        check(!one('SELECT 1 FROM kg_removals WHERE type=? AND id=? AND decision IS NULL',[type,id]),'Removal already pending');
+        return {...target,status:'valid',persisted:false};
+    }
+    const prior=one('SELECT batch FROM kg_batches WHERE actor=? AND requestId=?',[owner.actor,requestId]);
+    const batch=store.changeKnowledge(owner,requestId,{action:'propose-removal',type,id,version,reason},scope());
+    const row=one('SELECT outcome FROM kg_removals WHERE batch=?',[batch]);
+    return {...target,batch,status:row?(row.outcome??'pending'):'unavailable',replayed:!!prior};
 }
 function write(name,args,owner,newTags=[]) {
     const command=prepare(name,args,owner);
@@ -477,7 +508,8 @@ function run(name,args,owner) {
         if (name==='pendingCount') return one(`SELECT
             (SELECT COUNT(*) FROM (${currentNodes}) WHERE status='pending') +
             (SELECT COUNT(*) ${pendingLinks}) +
-            (SELECT COUNT(*) FROM kg_edits e JOIN (${currentNodes}) n ON e.node=n.id WHERE e.decision IS NULL) total`);
+            (SELECT COUNT(*) FROM kg_edits e JOIN (${currentNodes}) n ON e.node=n.id WHERE e.decision IS NULL) +
+            (SELECT COUNT(*) ${pendingRemovals}) total`);
         if (name==='reviewQueue') return proposals(owner,{},true);
         if (name==='pendingLink') {
             const r=one(`SELECT a.basis,a.conditions,a.weight,a.confidence FROM kg_assertions a
@@ -488,9 +520,10 @@ function run(name,args,owner) {
         if (name==='reviewMany') {
             const {requestId,accept}=args;
             check(typeof accept==='boolean'&&Array.isArray(args.items)&&args.items.length>0);
-            const items=args.items.map(({type,id,batch,version})=>{
-                check(['node','assertion','edit'].includes(type));
-                return {type,id:identifier(id),batch:count(batch,1,1e9),version:count(version,1,1e9)};
+            const items=args.items.map(({type,id,batch,version,impact})=>{
+                check(['node','assertion','edit','removeNode','removeLink'].includes(type));
+                return {type,id:identifier(id),batch:count(batch,1,1e9),version:count(version,1,1e9),
+                    ...(type==='removeNode'&&accept?{impact}: {})};
             });
             return store.changeKnowledge(human,identifier(requestId),{action:'review-selected',accept,items},scope());
         }
@@ -554,6 +587,7 @@ function run(name,args,owner) {
         case 'hypotheses': return graph(args,owner.canReview,true);
         case 'reason': return proofs(args);
         case 'pending': return proposals(owner,args);
+        case 'remove': return remove(args,owner);
         case 'create': case 'link': case 'revise': return write(name,args,owner);
         default: throw Error('Unknown tool');
     }

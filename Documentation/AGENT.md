@@ -55,6 +55,7 @@ CLI 可用 `命令 首参数 --参数 值`，或 `命令 -` 从标准输入读�
 |`create`|新节点 `requestId, id, title, markdown [field, secondaryFields, kind, tags, links, anchor, relation, basis, dryRun]`|批次、节点 ID 和多关系 `linkIds`。仍可使用旧的单锚点参数|
 |`link`|有向边 `requestId, id, subject, predicate, object, basis [weight, confidence, conditions, dryRun]`|批次与断言 ID|
 |`revise`|完整替换稿 `requestId, id, version, title, markdown [field, secondaryFields, kind, tags, dryRun]`|候选批次。现行版本保留到审核通过|
+|`remove`|申请移除正式节点或关系 `requestId, targetType, id, version, reason [dryRun]`|`id`、`targetType`、`version`、待审批次 `batch` 与 `status`。预检返回 `persisted=false`|
 
 - ID 用字母、数字、下划线、点、冒号或短横线，最多 96 字符。`create` 的边从新节点指向已有正式节点或本通道先前提交的待审节点。`link` 的 ID 是新的断言 ID。置信度在 0 到 1 之间，权重非负，默认均为 1。
 - 写入时 `field` 是一个主领域字符串，`secondaryFields` 是互异的副领域字符串数组，不可含主领域。每个名称至多 120 字符。`revise` 省略副领域会保留原有项并去掉新主领域，传 `[]` 清空。读取时主领域在 `facets.field[0]`，未设副领域的节点可能省略 `facets.secondaryFields`。
@@ -79,6 +80,22 @@ CLI 可用 `命令 首参数 --参数 值`，或 `命令 -` 从标准输入读�
 2. 提交 B 时加入 `"anchor":"A","relation":"Uses","basis":"B 代入 A 给出的边界条件"`。多个目标可改用 `"links":[{"object":"A","predicate":"Uses","basis":"B 代入 A 给出的边界条件"}]`。
 3. 两端都已提交时可直接用 `link` 建边。需要环时先建节点，再补回边。每次新写入使用不同的 `requestId`。
 4. 以 `pending` 核对节点与关系，交给人工在 `Review` 中勾选并一并通过或驳回。新提案在通过前不参与正式推理。
+
+### 移除节点或撤销关系
+
+1. 先核对 `workspace`、用户授权与目标。`targetType=node` 时从 `read` 取节点的 `id` 和 `version`。`targetType=link` 时从 `neighbors` 的 `items[]` 取关系本身的 `id` 和 `version`，逐项核对方向、条件和依据。平行关系各有独立 ID。
+2. 传非空 `reason`，最多 1000 字符。以下是两次独立预检，替换示例 ID、版本、理由与请求 ID。
+
+```json
+{"requestId":"cleanup-link-1","targetType":"link","id":"edge-17","version":2,"reason":"Duplicates edge-8","dryRun":true}
+```
+
+```powershell
+& $node $kg remove note-42 --targetType node --version 3 --requestId cleanup-node-1 --reason "Duplicate of note-9" --dryRun true
+```
+
+3. 去掉 `dryRun` 或 `--dryRun true` 才提交。一次指定一个目标，多次提交后可在 `Review` 批量审核。`pending` 中 `removeNode` 表示移入垃圾桶，`removeLink` 表示单独撤销关系。通过前原图不变。待审的新建项和继承关系由人工驳回。
+4. 恢复节点会带回仍有效的关系。单独撤销的关系保持撤销。AI 无权批准、恢复、永久删除或移除整张图。目标版本改变后旧提案作废，重新读取、核实后用新请求 ID 提交。相同请求重试会返回原批次和该提案的状态，仍须重新读取当前图确认结果。
 
 ### 出错后如何继续
 

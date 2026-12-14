@@ -19,7 +19,7 @@ function drawExample() {
     const types=[selectedType,...sampleTypes.filter(t=>t!==selectedType)];
     const nodes=titles.map((title,i)=>({id:String(i),title,facets:{field:[String(i%3)],kind:[types[i%types.length]||['Definition','Theorem','Model'][i%3]]}}));
     const edges=['01','02','03','04','05','12','32','46','56','67','68','78'].map(([a,b],i)=>({
-        subject:a,object:b,id:String(i),predicate:['Uses','Defines','Implies'][i%3],verdict:'met'
+        subject:a,object:b,id:String(i),order:i%3?1:-1,predicate:['Uses','Defines','Implies'][i%3],verdict:'met'
     }));
     const companion={round:1,destinationRound:1,
         groups:['012','345','678'].map((members,i)=>({id:'g'+i,members:[...members]})),
@@ -96,11 +96,11 @@ function graph() {
         choice('surface',L('Default surface','默认曲面'),[['plane',L('Plane','平面')],['sphere',L('Sphere','球面')],['strata',L('Strata','多层')]]),
         slider('altitude',L('Layer separation','层间距离'),40,150,5)
     ])+section(L('Layout','布局'),[
-        choice('mode',L('Default layout','默认布局'),[['network',L('Force','力导向')],['field',L('Field','按领域')],['layers',L('Layers','分层')]]),
+        choice('mode',L('Default layout','默认布局'),[['network',L('Branches','分支')],['field',L('Field','按领域')],['layers',L('Layers','分层')]]),
         choice('depth',L('Neighborhood','邻域'),[[1,L('1 hop','一跳')],[2,L('2 hops','二跳')],[3,L('3 hops','三跳')],[0,L('All','全部')]]),
         choice('axis',L('Layer direction','分层方向'),[['horizontal',L('Horizontal','水平')],['vertical',L('Vertical','垂直')]]),
-        slider('spacing',L('Node spacing','节点间距'),60,175,5),
-        slider('repulsion',L('Node repulsion','节点排斥力'),0,250,5),
+        slider('spacing',L('Node spacing','节点间距'),60,400,5),
+        slider('repulsion',L('Node repulsion','节点排斥力'),0,800,5),
         slider('attraction',L('Link attraction','连线引力'),0,250,5),
         slider('edgeOpacity',L('Link opacity','背景连线不透明度'),6,65),
         slider('arrows',L('Arrow density','箭头密度'),0,200,10)

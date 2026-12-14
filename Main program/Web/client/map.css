@@ -173,6 +173,20 @@ button.minimap:hover { background:#142036 }
 .projection select { position:absolute; inset:0; width:100%; opacity:0; cursor:pointer }
 .projection:has(:disabled) { opacity:.5 }
 #network.panning,#network.panning :is(.point,.arc) { cursor:move }
+#selectionTools { display:flex; align-items:center; gap:3px; margin-top:4px; border-top:1px solid var(--rule); padding-top:4px }
+#selectionTools button { gap:5px; font-size:12px; color:var(--copy) }
+#selectionTools [aria-pressed=true] { color:var(--brand); background:var(--wash) }
+#selectionCount { color:var(--brand); margin-inline:auto; background:var(--wash); font-size:12px; min-width:24px; text-align:center; padding:2px 6px; border-radius:10px; font-variant-numeric:tabular-nums }
+#network.selecting,#network.selecting :is(.point,.arc) { cursor:crosshair }
+#network.selecting .point.picked { cursor:move }
+#network.selecting .grip { visibility:hidden }
+#network.selecting .point.picked { opacity:1 }
+.area-outline,.pick-ring { pointer-events:none; stroke:#a8ebfc; stroke-width:1.75; vector-effect:non-scaling-stroke; fill:none }
+.area-outline.movable { pointer-events:fill; cursor:move }
+.area-outline { fill:#8cdcff1c; fill-rule:evenodd; stroke-dasharray:6 4; stroke-width:1.4 }
+.pick-ring { stroke-dasharray:3 2; stroke-width:2 }
+.light-canvas :is(.area-outline,.pick-ring) { stroke:#2166b5 }
+.light-canvas .area-outline { fill:#548fec26 }
 #network.chord,#network.chord * { cursor:grabbing }
 /* Transient review marks move with the points. No extra edge in either view. */
 .signal-mark { fill:none; stroke-width:2.3; pointer-events:none }

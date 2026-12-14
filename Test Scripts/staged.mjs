@@ -45,6 +45,8 @@ try {
         const latex=await fetch(origin+'/latex.mjs');
         assert(latex.ok && (await latex.text()).includes('export function attachLatex('),'LaTeX module unavailable');
     }
+    const removals=!/^0\.4\.[0-4]$/.test(version);
+    if(removals)for(const path of ['/branches.mjs','/selection.mjs'])assert((await fetch(origin+path)).ok,path);
     const maps=await api('maps');
     mapId=maps.active;
     if(process.argv.includes('--relocate')||process.argv.includes('--verify-storage')){
@@ -75,20 +77,30 @@ try {
         id:childId,requestId:childId,title:'Linked draft',markdown:'Companion',
         anchor:'proposed',relation:'Uses',basis:'Review together'
     }}]);
+    if(removals){
+        const node=await api('read',{id:'child'}),link=(await api('neighbors',{id:'child'})).items[0];
+        for(const [targetType,entry] of [['node',node],['link',link]])messages.push(['tools/call',{name:'remove',arguments:{
+            requestId:'remove-'+targetType+'-'+childId,targetType,id:entry.id,version:entry.version,reason:'Review the fixture'
+        }}]);
+    }
     let lines='';
     mcp.stdout.on('data',v=>lines+=v);
     mcp.stdin.end(messages.map(([method,params],id)=>JSON.stringify({jsonrpc:'2.0',id,method,params})).join('\n')+'\n');
     const [exit]=await once(mcp,'exit');
     assert.equal(exit,0);
-    const [hello,mapping,bound,created,childResult]=lines.trim().split('\n').map(line=>JSON.parse(line).result);
+    const [hello,mapping,bound,created,childResult,...changes]=lines.trim().split('\n').map(line=>JSON.parse(line).result);
     assert.equal(hello.serverInfo.version,version);
-    assert.equal(mapping.tools.length,15);
+    assert.equal(mapping.tools.length,removals?16:15);
     assert.equal(JSON.parse(bound.content[0].text).matched,true);
     assert.equal(JSON.parse(created.content[0].text).status,'pending');
     if(batchReview){
         assert.equal(JSON.parse(childResult.content[0].text).status,'pending');
         const rows=await api('reviewQueue');
-        assert.equal(rows.length,3);
+        assert.equal(rows.length,removals?5:3);
+        if(removals){
+            assert.deepEqual(changes.map(r=>JSON.parse(r.content[0].text).status),['pending','pending']);
+            assert.deepEqual(rows.filter(r=>r.type.startsWith('remove')).map(r=>r.type).sort(),['removeLink','removeNode']);
+        }
         assert(rows.some(r=>r.type==='assertion'&&r.subject===childId&&r.object==='proposed'));
         assert.equal((await api('graph')).edges.length,1);
         await api('reviewMany',{requestId:'reject-'+childId,items:rows.filter(r=>r.id!=='proposed'),accept:false});
@@ -100,7 +112,7 @@ try {
         body:readFileSync(join(dir,'document.db'))});
     const upload=await db.json();
     assert.equal(upload.result?.nodes.length,2,upload.error);
-    console.log('Staged executable, closed SQLite map, CLI, 15 MCP tools, pending write and assets verified');
+    console.log('Staged executable, closed SQLite map, CLI,',mapping.tools.length,'MCP tools, pending writes and assets verified');
     if(process.argv.includes('--relocate')||process.argv.includes('--verify-storage')){
         for(const file of ['/settings/maps','/storage.mjs','/artwork.mjs'])assert((await fetch(origin+file)).ok,file);
         const parent=join(stage,'Map data');

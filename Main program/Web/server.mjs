@@ -52,7 +52,7 @@ function asset(path) {
     if (path==='/markdown.js') return join(modules,'markdown-it/dist/markdown-it.min.js');
     if (/^\/(?:katex\.min\.(?:css|js)|fonts\/KaTeX_[\w-]+\.woff2?)$/.test(path)) return join(modules,'katex/dist',path.slice(1));
     if (path==='/'||/^\/settings(?:\/(?:appearance|graph|editor|vocabulary|maps|updates))?$/.test(path)) return join(import.meta.dirname,'client/index.html');
-    if (/^\/(?:app\.mjs|outline\.mjs|transfer\.mjs|storage\.mjs|artwork\.mjs|review\.mjs|settings\.mjs|choices\.mjs|preferences\.mjs|export\.mjs|graph\.mjs|space\.mjs|cloud\.mjs|signals\.mjs|layout\.mjs|relief\.mjs|context\.mjs|latex\.mjs|render\.mjs|icons\.mjs|map\.css)$/.test(path))
+    if (/^\/(?:app\.mjs|outline\.mjs|transfer\.mjs|storage\.mjs|artwork\.mjs|review\.mjs|settings\.mjs|choices\.mjs|preferences\.mjs|export\.mjs|graph\.mjs|space\.mjs|cloud\.mjs|signals\.mjs|selection\.mjs|branches\.mjs|layout\.mjs|relief\.mjs|context\.mjs|latex\.mjs|render\.mjs|icons\.mjs|map\.css)$/.test(path))
         return join(import.meta.dirname,'client',path.slice(1));
 }
 async function handle(req,res) {

@@ -96,8 +96,13 @@ try{
         Start-Sleep -Milliseconds 120
     }
     if(!$checker){throw 'Missing installed update window'}
+    $privateMode=Find-TestElement 'Private repository' 'CheckBox'
+    $toggle=$privateMode.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+    if($toggle.Current.ToggleState -ne 'Off'){throw 'Public updates must be the default'}
+    $toggle.Toggle()
     $secret=Find-TestElement 'GitHub token' 'Edit'
     if(!$secret.Current.IsPassword){throw 'Token input must be masked'}
+    $toggle.Toggle()
     [void](Find-TestElement 'Open on GitHub')
     if(!(Find-TestElement 'Check for updates').Current.IsEnabled){throw 'Public update check requires a token'}
     if(!$checker.CloseMainWindow() -or !$checker.WaitForExit(6000)){throw 'Update window did not exit'}

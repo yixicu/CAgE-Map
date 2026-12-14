@@ -1,5 +1,6 @@
 import {field,kind} from './icons.mjs';
 import {config} from './preferences.mjs';
+import {arrange} from './branches.mjs';
 import {onSphere} from './space.mjs';
 import {flowEdge,representatives} from './relief.mjs';
 
@@ -84,114 +85,62 @@ export function scene(data,settings,names,tint) {
     return {nodes,edges,center,macro,cross,truncated:shown.length>nodes.length};
 }
 
-function layout({nodes,edges,center,cross},w,h,pins,mode) {
+function layout({nodes,edges,center,cross},w,h,pins,mode,unit) {
     if (!center) return;
-    const sorted=nodes.filter(n=>n!==center).sort((a,b)=>a.color.localeCompare(b.color)||a.title.localeCompare(b.title));
-    const inner=sorted.filter(n=>n.level<=1);
-    const outer=sorted.filter(n=>n.level>1);
-    const byField=[...new Set(sorted.map(n=>n.color))];
-    center.x=w/2; center.y=h/2;
-    function ring(items,r,phase) {
-        items.forEach((n,i)=>{
-            const angle=2*Math.PI*i/items.length+phase;
-            n.angle=angle;
-            n.x=w/2+Math.cos(angle)*(w/2-65)*r;
-            n.y=h/2+Math.sin(angle)*(h/2-55)*r;
-        });
-    }
-    ring(inner,outer.length?.65:.87,-1.85);
-    outer.sort((a,b)=>(a.parent?.angle??0)-(b.parent?.angle??0));
-    ring(outer,.99,-1.95);
-    if (cross) {
-        const sources=new Set(edges.map(e=>e.a));
-        const columns=[nodes.filter(n=>sources.has(n)),nodes.filter(n=>!sources.has(n))];
-        columns.forEach((column,side)=>column.forEach((n,i)=>{
-            n.x=w*(side?.78:.22);
-            n.y=45+(i+.5)*(h-90)/column.length;
-        }));
-    }
     for (const n of nodes) {
         n.r=n===center?18:Math.min(15,6+Math.sqrt(n.neighbours.size)*2+(n.group?Math.log2(n.group.members.length):0));
         if (pins[n.id]?.length===2) {
             n.x=pins[n.id][0]*w; n.y=pins[n.id][1]*h;
             n.fixed=true;
         }
-        n.ax=n.x; n.ay=n.y;
-        if (mode==='field' && n!==center) {
-            const angle=2*Math.PI*byField.indexOf(n.color)/byField.length;
-            n.ax=w*(.5+.32*Math.cos(angle)); n.ay=h*(.5+.32*Math.sin(angle));
-        }
     }
-    if (cross) return;
-    if (mode==='layers') {
-        // Signed shortest-hop columns keep cycles finite and preserve every edge.
-        const out=new Map(nodes.map(n=>[n,new Set()]));
-        for (const {a,b} of edges) out.get(a).add(b);
-        const columns=new Map();
-        center.side=0;
-        for (const n of nodes) {
-            if (n!==center) n.side=n.parent?.side||(out.get(n.parent)?.has(n)?1:-1);
-            const col=Math.min(4,n.level)*n.side;
-            if (!columns.has(col)) columns.set(col,[]);
-            columns.get(col).push(n);
-        }
-        [...columns.keys()].sort((a,b)=>a-b).forEach((col,i)=>{
-            const group=columns.get(col);
-            group.forEach((n,j)=>{
-                if (n.fixed) return;
-                const across=columns.size===1?.5:i/(columns.size-1),along=(j+.5)/group.length;
-                n.x=70+(w-140)*(config.axis==='vertical'?along:across);
-                n.y=22+(h-56)*(config.axis==='vertical'?across:along);
-            });
-        });
+    if (cross) {
+        const sources=new Set(edges.map(e=>e.a));
+        const columns=[nodes.filter(n=>sources.has(n)),nodes.filter(n=>!sources.has(n))];
+        columns.forEach((column,side)=>column.forEach((n,i)=>{
+            if(n.fixed)return;
+            n.x=w*(side?.78:.22);
+            n.y=45+(i+.5)*(h-90)/column.length;
+        }));
         return;
     }
-    // Soft radial anchors, attraction along actual edges and rectangular label clearance.
-    for (let step=0;step<125;step++) {
-        for (const n of nodes) {
-            n.dx=(n.ax-n.x)*.075; n.dy=(n.ay-n.y)*.075;
-        }
-        for (const {a,b} of edges) {
-            const pull=.00011*config.attraction*(a===center||b===center ? .55 : 1);
-            const dx=(a.x-b.x)*pull,dy=(a.y-b.y)*pull;
-            a.dx-=dx; b.dx+=dx; a.dy-=dy; b.dy+=dy;
-        }
-        for (let i=0;i<nodes.length;i++) for (let j=i+1;j<nodes.length;j++) {
-            const a=nodes[i],b=nodes[j],dx=a.x-b.x||.1,dy=a.y-b.y||.1;
-            const x=dx/123,y=dy/90,d=Math.max(.03,Math.hypot(x,y));
-            const repel=(d<1.16?(1.16-d)*.38:.004/(d*d))*config.repulsion/100;
-            const fx=dx*repel/d,fy=dy*repel/d;
-            a.dx+=fx; b.dx-=fx; a.dy+=fy; b.dy-=fy;
-        }
-        for (const n of sorted) if (!n.fixed) {
-            n.x=clamp(n.x+n.dx,63,w-63);
-            n.y=clamp(n.y+n.dy,28,h-50);
-        }
-    }
-    // Choose a shallow curve that clears nearby nodes and their labels.
-    if (nodes.length>70 || edges.length>240) return;
-    for (const e of edges) {
+    arrange(nodes,edges,w,h,mode,config);
+    if(mode==='layers')return;
+    // Test just the nearby obstacles once per edge. A curve can clear a sibling
+    // even when the straight chord of a wide branch passes through it.
+    if (edges.length>240) return;
+    const candidates=[10,-10,35,-35,65,-65,95,-95,130,-130,165,-165];
+    const cost=new Float64Array(candidates.length);
+    for(const e of edges){
         const {a,b}=e;
-        if (a===b||e.bend!==12) continue;
+        if(a===b||e.bend!==12)continue;
         const dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy)||1;
-        let best=Infinity;
-        for (const bend of [12,-12,50,-50,95,-95,158,-158]) {
-            let cost=Math.abs(bend)*.015;
-            for (const n of nodes) {
-                if (n===a||n===b) continue;
-                const t=((n.x-a.x)*dx+(n.y-a.y)*dy)/(d*d);
-                if (t<0||t>1) continue;
-                const normal=((n.y-a.y)*dx-(n.x-a.x)*dy)/d;
-                const gap=normal-2*t*(1-t)*bend;
-                cost+=Math.max(0,26-Math.abs(gap))+.2*Math.max(0,32-Math.abs(gap+(n.r+16)*dx/d));
+        const length=d*unit;
+        let count=2;
+        while(count<candidates.length&&candidates[count]<length*.62+12)count+=2;
+        for(let i=0;i<count;i++)cost[i]=Math.abs(candidates[i])*.09;
+        for(const n of nodes) {
+            if(n===a||n===b)continue;
+            const t=((n.x-a.x)*dx+(n.y-a.y)*dy)/(d*d);
+            if(t<=0||t>=1)continue;
+            const normal=((n.y-a.y)*dx-(n.x-a.x)*dy)*unit/d;
+            if(Math.abs(normal)>125)continue;
+            const glyph=n.r+7;
+            const label=(n.r+15)*dx/d;
+            for(let i=0;i<count;i++){
+                const gap=normal-2*t*(1-t)*candidates[i];
+                cost[i]+=6*Math.max(0,glyph-Math.abs(gap))+.4*Math.max(0,24-Math.abs(gap+label));
             }
-            if (cost<best) { best=cost; e.bend=bend; }
         }
+        let best=0;
+        for(let i=1;i<count;i++)if(cost[i]<cost[best])best=i;
+        e.bend=candidates[best];
     }
 }
 // Each tab keeps a bounded set of world frames. BFS only controls visibility.
 // A smaller window, a different focus and opening the reader must not rerun the solver.
 const frames=new WeakMap();
+export const spacingScale=()=>config.spacing/100*(.76+.24*Math.sqrt(config.repulsion/100));
 export const resetFrame=tab=>frames.delete(tab);
 export function place(data,model,settings,names,tint,tab,pinKey,pins,w,h) {
     let cache=frames.get(tab);
@@ -204,6 +153,17 @@ export function place(data,model,settings,names,tint,tab,pinKey,pins,w,h) {
         cache.set(key,space);
     }
     const {ratio,points,bends}=space;
+    // Changing the actual graph can turn an old leaf into a hub. Rebuild the
+    // automatic frame, but never mistake navigation or a local page for an edit.
+    if(!settings.route) {
+        const topology=data.local||data.nodes.length>vertexCount?data.total:JSON.stringify([
+            data.nodes.map(n=>[n.id,field(n)]),
+            data.edges.map(e=>[e.subject,e.object,e.order,!e.inherited&&e.verdict==='met']),
+            model.macro?data.groups.map(g=>[g.id,g.members]):null
+        ]);
+        if(space.topology!==undefined&&space.topology!==topology){points.clear();bends.clear();}
+        space.topology=topology;
+    }
     if (model.nodes.some(n=>!points.has(n.id))) {
         const full=scene(data,{...settings,route:null,focus:'',depth:0,omit:[],hidden:[],kind:'',category:'',tag:'',origin:'',met:false},names,tint);
         const known=new Set(full.nodes.map(n=>n.id));
@@ -212,14 +172,16 @@ export function place(data,model,settings,names,tint,tab,pinKey,pins,w,h) {
         const area=Math.max(370000,count*17200,seed.cross?count**2*2900*ratio:0);
         const width=Math.max(560,Math.sqrt(area*ratio),480*ratio),height=width/ratio;
         const fixed=Object.create(null);
+        const k=spacingScale();
         for (const n of seed.nodes) {
             const p=points.get(n.id);
-            if (p) fixed[n.id]=[p.u,p.v];
+            const pin=pins[n.id];
+            if (p&&pin?.length===2) fixed[n.id]=pin.map(v=>.5+(v-.5)/k);
+            else if (p) fixed[n.id]=[.5+(p.u-.5)/k,.5+(p.v-.5)/k];
         }
-        layout(seed,width,height,fixed,settings.mode);
+        layout(seed,width,height,fixed,settings.mode,k*Math.min(w,h*ratio)/width);
         const fresh=[];
         for (const n of seed.nodes) {
-            const k=seed.cross?1:config.spacing/100;
             const p=points.get(n.id)??{u:.5+(n.x/width-.5)*k,v:.5+(n.y/height-.5)*k};
             fresh.push(p);
         }

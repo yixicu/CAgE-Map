@@ -31,6 +31,8 @@ function localize() {
     Object.assign(messages,{
         'Pending endpoints':L('Select both pending endpoints before approving the link.','请同时选择关系两端的待审节点。'),
         'Competing revisions':L('Choose one revision per node. Compare the proposals before approving.','同一节点有多份修订，请比较后只选择一份。'),
+        'Removal version changed':L('The target changed. Refresh the review queue.','移除目标已变更，请刷新审核队列。'),
+        'Removal target unavailable':L('The removal target is no longer available.','移除目标已不可用。'),
         'Outdated revision':L('A selected revision is out of date. Deselect it or reject it.','已选修订中有旧版本，请取消选择或驳回。'),
         'Map busy':L('Wait for the current request and switch again.','请等待本次处理完成后再切换。'),
         'Active map changed':L('Another window switched maps. Reload and check the map name.','其他窗口已经切图。请重新加载并确认图谱名称。'),
@@ -251,10 +253,18 @@ function paintMap(reset) {
           ${btn('legend',L('Link legend','连线图例'),'legend',prefs.hidden.length?'class="accent"':'')}
           ${route?'':btn('signals',L('Potential links','潜在联系'),'signals','aria-controls="signals" aria-pressed="'+!!tabs[active].signals+'"')}
           <i></i>${btn('pan',L('Free pan','自由拖拽'),'pan','aria-pressed="'+!!prefs.pan+'"')}
+          ${btn('pickArea',L('Select and move','选区移动'),'selectArea','aria-controls="selectionTools" aria-pressed="false"')}
           ${currentId?btn('focus',L('Center on selection','以当前节点为中心'),'focus'):''}
           ${btn('fit',L('Fit view','适应画布'),'fit')}
           ${(!macro||stacked)&&prefs.omit.length?btn('rotate',L("Restore hidden nodes",'恢复隐藏节点'),'unhide'):''}
           ${graph.local&&prefs.radius<12?btn('expand',L("Load more neighbors",'继续加载周边'),'extendView'):''}
+        </div>
+        <div id="selectionTools" role="group" aria-label="${L('Select and move','选区移动')}" hidden>
+          ${btn('boxSelect',L('Box select (B)','矩形框选 (B)'),'pickTool','data-tool="box" aria-pressed="false"',L('Box','框选'))}
+          ${btn('lasso',L('Freehand select (L)','自由套索 (L)'),'pickTool','data-tool="lasso" aria-pressed="false"',L('Lasso','套索'))}
+          <output id="selectionCount" aria-label="${L('Selected nodes','已选节点')}" title="${L('Drag the selection or use arrow keys','拖动选区或按方向键移动')}">0</output>
+          ${btn('undo',L('Undo move (Ctrl+Z)','撤销移动 (Ctrl+Z)'),'undoMove','disabled')}
+          ${btn('check',L('Done (Esc)','完成 (Esc)'),'endSelection')}
         </div>
         <div id="mapTools" ${expanded?'':'hidden'}>
           <div class="range-zoom">
@@ -835,7 +845,7 @@ function filterDialog(openRoute=false) {
         ${filterRow(L('Steps','步数'),'depth',Array.from({length:24},(_,i)=>[i+1,i+1]),req?.depth||config.pathDepth)}
         ${btn('route',L('Show path','显示路径'),'findPath','class="accent"',L('Show','显示'))}</div></details>
       <details class="advanced" ${openRoute?'':'open'}><summary>${icon('graph',16)}${L('View','视图')}${icon('down',15)}</summary>
-        ${filterRow(L('Layout','布局'),'mode',[['network',L('Force','力导向')],['field',L('Field','按领域')],['layers',L('Layers','方向分层')]],mode)}
+        ${filterRow(L('Layout','布局'),'mode',[['network',L('Branches','分支')],['field',L('Field','按领域')],['layers',L('Layers','方向分层')]],mode)}
         ${filterRow(L('Organization','组织方式'),'lens',lenses(),lens)}
         <div class="choice-row"><span>${L('Scale','尺度')}</span><div>${['round','destinationRound'].map((key,i)=>`<select aria-label="${i?L('To scale','目标层'):L('From scale','出发层')}" name="${key}">${graph.rounds.map(k=>opt(k,'L'+k,i?destinationRound:prefs.round)).join('')}</select>`).join(icon('arrow',15))}</div></div>
       </details>
@@ -911,12 +921,12 @@ async function inbox(offset=0) {
 function confirmSelection(accept,single) {
     const plan=queue.plan(accept,single);
     if(!plan.items.length)return;
-    if(single&&!plan.extra)return submitSelection(plan);
+    if(single&&!plan.extra&&!plan.destructive)return submitSelection(plan);
     confirmation=plan;
-    const label=accept?L('Approve','通过'):L('Reject','驳回');
+    const label=plan.destructive?L('Confirm approval','确认通过'):accept?L('Approve','通过'):L('Reject','驳回');
     modal(label+' · '+plan.items.length,plan.body+`<div class="foot">
         <button data-action="inboxPage" data-index="${queue.offset}">${L('Back','返回')}</button>
-        <button data-action="confirmBatch" class="primary ${accept?'':'queue-reject'}">${label}</button></div>`);
+        <button data-action="confirmBatch" class="primary ${accept&&!plan.destructive?'':'queue-reject'}">${label}</button></div>`);
 }
 async function submitSelection({accept,items}) {
     if(saveBusy)return;
@@ -925,10 +935,11 @@ async function submitSelection({accept,items}) {
     dialog.inert=true;
     try {
         await api('reviewMany',{items,accept,requestId:uuid()});
-        await refresh();
+        const removed=accept?items.filter(r=>r.type==='removeNode'):[];
+        await refresh(removed.length?forgetTrashed(removed):currentId);
         await inbox(offset);
     } catch(e) {
-        if(['Review conflict','Revision conflict','Pending endpoints'].includes(e.message))await inbox(offset);
+        if(['Review conflict','Revision conflict','Pending endpoints','Removal version changed','Removal target unavailable'].includes(e.message))await inbox(offset);
         throw e;
     } finally {dialog.inert=false;saveBusy=false;}
 }
@@ -944,7 +955,15 @@ function affectedRows(rows) {
 async function review(index) {
     const r=queue.items[index],serial=modalRevision;
     let content,comparison,affected;
-    if (r.type==='edit') {
+    if (r.type==='removeNode'||r.type==='removeLink') {
+        const node=r.type==='removeNode';
+        const target=await api(node?'read':'assertion',{id:r.id,...(node?{limit:4000000}:{})});
+        if(target.version!==r.version)throw Error('Review conflict');
+        if(node)affected=await api('affected',{id:r.id});
+        content=`<h3 class="danger">${node?L('Move to Trash','移入垃圾桶'):L('Revoke link','撤销关系')}</h3>
+            <small>${esc(r.id)} · v${r.version}</small><p>${esc(r.reason)}</p>
+            ${node?draftHtml(target):facts(target)}`;
+    } else if (r.type==='edit') {
         [comparison,affected]=await Promise.all([api('proposal',{batch:r.batch}),api('affected',{id:r.id}),import('/diff.mjs')]);
         content=`<div class="review-summary"><strong>${esc(comparison.prior.title)}</strong> <small>v${comparison.prior.version} → ${L('Proposed','候选版本')}</small></div>
             <div id="comparison"></div>`;
@@ -959,7 +978,7 @@ async function review(index) {
     if (serial!==modalRevision||!dialog.open) return;
     reviewItem=r;
     if (affected?.total) content+=`<details class="affected" open><summary>${icon('link',16)}
-        ${r.type==='edit'?L('Affected links','受影响关系'):L('Proposed links','提议关系')} · ${affected.total} ${icon('down',14)}</summary>
+        ${r.type==='edit'||r.type==='removeNode'?L('Affected links','受影响关系'):L('Proposed links','提议关系')} · ${affected.total} ${icon('down',14)}</summary>
         <div>${affectedRows(affected)}</div></details>`;
     if (comparison&&affected.total) content+=`<small>${L("Approving this revision will return its links to review.","接受修订后，已有关系将转为待审核。")}</small>`;
     modal(L("Review · ",'审核 · ')+originName[r.origin],`<div class="body">${content}</div>${footer('accept',L("Approve",'通过'),
@@ -1092,6 +1111,16 @@ async function changeMap(action,args) {
         select.disabled=false;
     }
 }
+function forgetTrashed(rows){
+    const ids=new Set(rows.map(r=>r.id));
+    for(const t of tabs){
+        if(ids.has(t.ids[t.at])||t.state?.route)delete t.state;
+        t.ids=t.ids.map(id=>ids.has(id)?null:id);
+    }
+    for(const id of ids)knownTitles.delete(id);
+    quiet('stars',stars.filter(id=>!ids.has(id)));
+    return ids.has(currentId)?null:currentId;
+}
 async function commit(action,args,opened) {
     if (saveBusy) return;
     saveBusy=true;
@@ -1099,18 +1128,7 @@ async function commit(action,args,opened) {
         await api(action,args);
         dismiss(true);
         if (opened) quiet('opened',[...new Set([...saved('opened',[]),opened])]);
-        let next=currentId;
-        if (action==='trash') {
-            const id=args.nodes[0].id;
-            if (next===id) next=null;
-            for (const t of tabs) {
-                if (t.ids[t.at]===id||t.state?.route) delete t.state;
-                t.ids=t.ids.map(x=>x===id?null:x);
-            }
-            knownTitles.delete(id);
-            quiet('stars',stars.filter(x=>x!==id));
-        }
-        await refresh(next);
+        await refresh(action==='trash'?forgetTrashed(args.nodes):currentId);
         notify(action==='trash'?L('Moved to Trash','已移入垃圾桶'):L('Saved','已保存'));
     } finally {saveBusy=false;}
 }
@@ -1311,6 +1329,16 @@ async function handle(button,event) {
             $('#mapTools').hidden=!t.controls;
             button.setAttribute('aria-expanded',!!t.controls);
             return;
+        case 'selectArea':case 'pickTool':
+            if(prefs.pan){
+                prefs.pan=false;
+                map.pan(false);
+                $('[data-action=pan]').setAttribute('aria-pressed','false');
+            }
+            map.selectTool(button.dataset.tool);
+            return;
+        case 'undoMove':return map.undoMove();
+        case 'endSelection':return map.selectTool('');
         case 'pan':
             prefs.pan=!prefs.pan;
             map.pan(prefs.pan);
@@ -1477,6 +1505,13 @@ document.addEventListener('keydown',e=>{
         if (mod&&e.key.toLowerCase()==='s'&&$('#editor')) {e.preventDefault();if (!$('#picker')) guard(()=>save('saveNode'));}
         if (e.key==='Enter'&&e.target.id==='keyword') $('#results button')?.click();
         if (e.key==='ArrowDown'&&e.target.id==='keyword') $('#results button')?.focus();
+        return;
+    }
+    if(e.defaultPrevented)return;
+    if(!mod&&!e.altKey&&!e.shiftKey&&!e.isComposing&&!e.target.closest('input,textarea,select,[contenteditable]')&&
+        (e.target===document.body||e.target.closest('#canvas'))&&['b','l'].includes(e.key.toLowerCase())){
+        e.preventDefault();
+        $('#selectionTools [data-tool="'+(e.key.toLowerCase()==='b'?'box':'lasso')+'"]')?.click();
         return;
     }
     if (mod&&e.key.toLowerCase()==='k') { e.preventDefault();guard(()=>find()); }

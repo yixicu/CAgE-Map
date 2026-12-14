@@ -37,7 +37,7 @@ export function addRelief(model,view,color,names,tint) {
         const average=k=>members.reduce((s,n)=>s+n[k],0)/members.length;
         const {n,title}=label(group);
         const item={id,group,level:0,upper:level,title,base:members,color:tint(n),
-            u:average('u'),v:average('v'),neighbours:new Set(),r:14};
+            u:average('u'),v:average('v'),average,neighbours:new Set(),r:14};
         anchors.set(id,item);
         nodes.push(item);
         places.push(item);
@@ -63,6 +63,10 @@ export function addRelief(model,view,color,names,tint) {
         if (d>=1) continue;
         const push=.35*(1-d)/d;
         a.u+=x*push; b.u-=x*push; a.v+=y*push; b.v-=y*push;
+    }
+    for(const p of places){
+        p.offsetU=p.u-p.average('u');
+        p.offsetV=p.v-p.average('v');
     }
     model.relief={levels,places,limited:drawnFlows<candidates.length};
 }

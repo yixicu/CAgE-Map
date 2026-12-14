@@ -26,7 +26,7 @@ function snapshot(board,w,h) {
             node.setAttribute(key,style.getPropertyValue(key));
         }
     });
-    copy.querySelectorAll('.hit,.target,.grip,.draft-link,.signal-mark').forEach(el=>el.remove());
+    copy.querySelectorAll('.hit,.target,.grip,.draft-link,.signal-mark,.area-outline,.pick-ring').forEach(el=>el.remove());
     copy.setAttribute('width',w);
     copy.setAttribute('height',h);
     const background=document.createElementNS(board.namespaceURI,'rect');

@@ -65,6 +65,15 @@ export function face(q,unit) {
     const angle=Math.atan2(d,z)/2,k=Math.sin(angle)/d;
     return compose([Math.cos(angle),y*k,-x*k,0],q);
 }
+// One rotation for a whole selection preserves angular distances on the globe.
+export function globeDrag(q,unit,dx,dy) {
+    const [a,b,c]=rotate(q,unit);
+    const x=a+dx,y=b+dy,r=Math.max(1,Math.hypot(x,y));
+    const u=x/r,v=y/r,w=Math.sign(c||1)*Math.sqrt(Math.max(0,1-x*x-y*y));
+    const dot=a*u+b*v+c*w;
+    const change=dot<-.999999999?[0,-b,a,0]:[1+dot,b*w-c*v,c*u-a*w,a*v-b*u];
+    return compose(inverse(q),compose(change,q));
+}
 export function tween(from,to,t) {
     const sign=to.reduce((a,x,i)=>a+x*from[i],0)<0?-1:1;
     return norm(to.map((x,i)=>(1-t)*from[i]+t*sign*x));

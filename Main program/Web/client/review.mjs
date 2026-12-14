@@ -85,8 +85,11 @@ export function compare(host,{prior,draft},render) {
 export function reviewQueue(items,origin) {
     const size=100,chosen=new Set(),ai=items.filter(r=>r.origin==='ai'&&!r.inherited);
     const nodes=new Map(items.filter(r=>r.type==='node').map(r=>[r.id,r]));
-    const name=r=>r.type==='assertion'?r.subjectTitle+' → '+r.objectTitle:r.title;
-    const description=r=>r.type==='assertion'?r.predicate:r.type==='edit'?L('Revision','修订'):L('New node','新节点');
+    const removing=r=>r.type==='removeNode'||r.type==='removeLink';
+    const name=r=>r.type==='assertion'||r.type==='removeLink'?r.subjectTitle+' → '+r.objectTitle:r.title;
+    const description=r=>r.type==='removeNode'?L('Move to Trash','移入垃圾桶'):
+        r.type==='removeLink'?L('Revoke','撤销关系')+' · '+r.predicate:
+        r.type==='assertion'?r.predicate:r.type==='edit'?L('Revision','修订'):L('New node','新节点');
     let offset=0;
     function list(start=0) {
         offset=Math.max(0,Math.min(start,size*Math.floor((items.length-1)/size)));
@@ -94,8 +97,8 @@ export function reviewQueue(items,origin) {
         const end=Math.min(items.length,offset+size);
         const rows=items.slice(offset,end).map((r,i)=>`<div class="queue-row">
             <input type="checkbox" data-pick-row="${offset+i}" aria-label="${esc(name(r))}">
-            <button data-action="review" data-index="${offset+i}" title="${esc(name(r))}">
-            ${icon(r.type==='node'?'file':r.type==='edit'?'edit':'link')}
+            <button data-action="review" ${removing(r)?'class="danger"':''} data-index="${offset+i}" title="${esc(name(r))}">
+            ${icon(removing(r)?'trash':r.type==='node'?'file':r.type==='edit'?'edit':'link')}
             <span>${esc(name(r))}</span><small>${r.inherited?L('Retained','继承'):origin[r.origin]} · ${esc(description(r))}</small></button></div>`).join('');
         const pager=items.length<=size?'':`<div class="queue-pager">
             ${btn('back',L('Previous page','上一页'),'inboxPage',offset?'data-index="'+(offset-size)+'"':'disabled')}
@@ -147,15 +150,23 @@ export function reviewQueue(items,origin) {
         } else {
             for(const r of items)if(r.type==='assertion'&&(selected.has(nodes.get(r.subject))||selected.has(nodes.get(r.object))))include(r);
         }
-        const rows=[...selected].map(({type,id,version,batch})=>({type,id,version,batch}));
+        const removals=[...selected].filter(removing);
+        const rows=[...selected].map(({type,id,version,batch,impact})=>({type,id,version,batch,...(impact?{impact}:{})}));
         const total=type=>rows.filter(r=>r.type===type).length;
-        const counts=[['node',L('Nodes','节点')],['assertion',L('Links','关系')],['edit',L('Revisions','修订')]]
+        const counts=[['node',L('Nodes','节点')],['assertion',L('Links','关系')],['edit',L('Revisions','修订')],
+            ['removeNode',L('To Trash','移入垃圾桶')],['removeLink',L('Revoke','撤销关系')]]
             .filter(([type])=>total(type)).map(([type,label])=>`<span>${label} <b>${total(type)}</b></span>`).join('');
         const why=accept?L('Required pending nodes','需要一同通过的待审节点'):L('Links depending on rejected nodes','随节点一起驳回的关系');
         const note=extra.length?`<details open class="queue-extra"><summary>${why} · ${extra.length}</summary>
             ${extra.map(r=>`<div>${esc(name(r))}</div>`).join('')}</details>`:'';
         const warn=accept&&total('edit')?`<small>${L('Links affected by changed text will need a fresh review.','正文或标题变化后，受影响的关系仍须复核。')}</small>`:'';
-        return {accept,items:rows,extra:extra.length,body:`<div class="body"><div class="queue-counts">${counts}</div>${note}${warn}</div>`};
+        const destructive=accept&&removals.length>0;
+        const warning=destructive?`<details class="queue-extra" open><summary class="danger">${L('Confirm removals','确认移除')}</summary>
+            ${removals.map(r=>`<div><b>${esc(description(r))} · ${esc(name(r))}</b>
+            <br>${esc(r.id)} · v${r.version}${r.type==='removeNode'?' · '+r.affected+L(r.affected===1?' affected link':' affected links',' 条关联'):''}
+            <br>${esc(r.reason)}</div>`).join('')}
+            <small>${L('Restoring a node brings back its links except those revoked separately.','恢复节点时会找回原有关系，单独撤销的关系除外。')}</small></details>`:'';
+        return {accept,items:rows,destructive,extra:extra.length,body:`<div class="body"><div class="queue-counts">${counts}</div>${warning}${note}${warn}</div>`};
     }
     return {items,list,bind,plan,get offset(){return offset;}};
 }

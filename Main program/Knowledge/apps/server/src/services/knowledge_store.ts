@@ -25,8 +25,10 @@ type LinkInput = Pick<Assertion, "id" | "subject" | "predicate" | "object" | "ba
     confidence: number;
 };
 
+type RemovalType = "removeNode" | "removeLink";
 interface ReviewItem {
-    type: "node" | "assertion" | "edit";
+    type: "node" | "assertion" | "edit" | RemovalType;
+    impact?:string;
     id: string;
     batch: number;
     version: number;
@@ -39,6 +41,7 @@ type Command =
     | { action: "add"; parentNoteId: string; nodes: readonly NodeInput[]; assertions: readonly LinkInput[];
         supports?: readonly (Basis & { basis: string })[]; publish?: boolean }
     | { action:"revise"; node:Omit<NodeInput,"statements">; version:number }
+    | { action:"propose-removal"; type:RemovalType; id:string; version:number; reason:string }
     | { action:"decide-edit"; proposal:number; accept:boolean }
     | { action:"review-selected"; items: ReviewItem[]; accept:boolean }
     | { action:"propose-scale"; id:string; recipe:ScaleRecipe; fingerprint:string; reason:string }
@@ -113,6 +116,11 @@ export function initializeKnowledgeStore() {
             batch INTEGER NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL,
             status TEXT NOT NULL, PRIMARY KEY(kind,id,version)
         );
+        CREATE TABLE IF NOT EXISTS kg_removals (
+            batch INTEGER PRIMARY KEY, type TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL,
+            reason TEXT NOT NULL, decision INTEGER, outcome TEXT
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS kg_open_removal ON kg_removals(type,id) WHERE decision IS NULL;
         CREATE TABLE IF NOT EXISTS kg_edits (
             batch INTEGER PRIMARY KEY, node TEXT NOT NULL, version INTEGER NOT NULL, prior TEXT NOT NULL,
             priorFacets TEXT NOT NULL, proposal TEXT, decision INTEGER, revisionId TEXT
@@ -286,6 +294,8 @@ function changeTrash(command:Extract<Command,{action:"trash"|"restore"|"purge"}>
         }
         db.execute(`DELETE FROM kg_balances WHERE versionId IN (${claims})`,[id]);
         db.execute("DELETE FROM kg_statements WHERE node=?",[id]);
+        db.execute(`DELETE FROM kg_removals WHERE (type='removeNode' AND id=?)
+            OR (type='removeLink' AND id IN (SELECT id FROM kg_assertions WHERE subject=? OR object=?))`,[id,id,id]);
         db.execute("DELETE FROM kg_assertions WHERE subject=? OR object=?",[id,id]);
         db.execute("DELETE FROM kg_facets WHERE node=?",[id]);
         db.execute("DELETE FROM kg_edits WHERE node=?",[id]);
@@ -394,6 +404,50 @@ function reviewBatch(command: Extract<Command, { action: "review" }>, batch: num
     }
 }
 
+// Only reviewed, visible objects can be proposed for removal. Recheck inside
+// the decision transaction, including any revisions approved in that batch.
+export function checkRemoval(type:RemovalType,id:string,version:number,visible?:ReadonlySet<string>) {
+    const db=getSql();
+    const query=type==="removeNode"
+        ? `SELECT version,noteId FROM (${currentNodes}) WHERE id=? AND status='verified'`
+        : `SELECT a.version,s.noteId,t.noteId other FROM kg_assertions a
+            JOIN (${currentNodes}) s ON s.id=a.subject AND s.status='verified'
+            JOIN (${currentNodes}) t ON t.id=a.object AND t.status='verified'
+            WHERE a.id=? AND a.status='verified'`;
+    const target=db.getRowOrNull<{version:number;noteId:string;other?:string}>(query,[id]);
+    if(!target||(visible&&(!visible.has(target.noteId)||(target.other&&!visible.has(target.other)))))
+        throw new Error("Removal target unavailable");
+    if(target.version!==version)throw new Error("Removal version changed");
+}
+
+// The node version alone does not change when a new link is added.
+export function removalImpact(id:string) {
+    const rows=getSql().getRows<{id:string;version:number}>(`SELECT a.id,a.version FROM kg_assertions a
+        JOIN (${currentNodes}) s ON s.id=a.subject JOIN (${currentNodes}) t ON t.id=a.object
+        WHERE (a.subject=? OR a.object=?) AND a.status IN ('verified','pending')
+        AND s.status IN ('verified','pending') AND t.status IN ('verified','pending') ORDER BY a.id`,[id,id]);
+    return {affected:rows.length,impact:createHash("sha256").update(JSON.stringify(rows)).digest("hex")};
+}
+
+function decideRemovals(items:ReviewItem[],accept:boolean,batch:number,visible?:ReadonlySet<string>) {
+    const db=getSql();
+    const nodes:{id:string;version:number}[]=[],links:{id:string;version:number}[]=[];
+    for(const {type,id,version,batch:source,impact} of items) {
+        if(type!=="removeNode"&&type!=="removeLink")continue;
+        const result=accept?(type==="removeNode"?"trashed":"revoked"):"rejected";
+        const changed=db.execute(`UPDATE kg_removals SET decision=?,outcome=?
+            WHERE batch=? AND type=? AND id=? AND version=? AND decision IS NULL`,[batch,result,source,type,id,version]);
+        if(changed.changes!==1)throw new Error("Review conflict");
+        if(!accept)continue;
+        checkRemoval(type,id,version,visible);
+        if(type==="removeNode"&&impact!==removalImpact(id).impact)throw new Error("Review conflict");
+        (type==="removeNode"?nodes:links).push({id,version});
+    }
+    // An independently revoked link must not return when its node is restored.
+    if(links.length)reviewBatch({action:"review",decisions:links.map(r=>({...r,kind:"assertion",status:"revoked"}))},batch,visible);
+    if(nodes.length)changeTrash({action:"trash",nodes},batch,visible);
+}
+
 // Resolve exactly the selection the reviewer saw, including dependencies across pages.
 function reviewSelected(command: Extract<Command,{action:"review-selected"}>, batch:number, visible?:ReadonlySet<string>) {
     const db=getSql();
@@ -401,6 +455,7 @@ function reviewSelected(command: Extract<Command,{action:"review-selected"}>, ba
     const nodes=new Set<string>(),links=new Set<string>(),edits=new Set<number>(),revised=new Set<string>();
     const conflict=()=>{throw new Error("Review conflict");};
     for(const {type,id,version,batch:source} of items) {
+        if(type==="removeNode"||type==="removeLink")continue;
         if(type==="edit") {
             if(edits.has(source)||!db.getRowOrNull(
                 "SELECT 1 FROM kg_edits WHERE batch=? AND node=? AND version=? AND decision IS NULL",[source,id,version])) conflict();
@@ -439,6 +494,7 @@ function reviewSelected(command: Extract<Command,{action:"review-selected"}>, ba
         return true;
     });
     reviewBatch({action:"review",decisions:assertions},batch,visible);
+    decideRemovals(items,accept,batch,visible);
 }
 
 /** Internal command for a single local library. Invoke under Trilium's execution context. */
@@ -468,6 +524,14 @@ export function changeKnowledge(principal: Principal, requestId: string, command
         } else if (command.action==="revise" || command.action==="decide-edit") {
             writesNotes=review;
             editNode(command,batch,review,visible);
+        } else if(command.action==="propose-removal") {
+            const {type,id,version,reason}=command;
+            if((type!=="removeNode"&&type!=="removeLink")||!reason.trim()||reason.length>1000)
+                throw new Error("Invalid removal");
+            checkRemoval(type,id,version,visible);
+            if(db.getRowOrNull("SELECT 1 FROM kg_removals WHERE type=? AND id=? AND decision IS NULL",[type,id]))
+                throw new Error("Removal already pending");
+            db.execute("INSERT INTO kg_removals(batch,type,id,version,reason) VALUES(?,?,?,?,?)",[batch,type,id,version,reason]);
         } else if (command.action==="review-selected") {
             writesNotes=command.accept&&command.items.some(r=>r.type==="edit");
             reviewSelected(command,batch,visible);
@@ -486,6 +550,16 @@ export function changeKnowledge(principal: Principal, requestId: string, command
                 [id,JSON.stringify(recipe),fingerprint,reason,batch]);
         } else if (command.action === "review") reviewBatch(command, batch, visible);
         else throw new Error("Invalid command");
+        // Obsolete proposals cannot silently reactivate after a restore or a fresh link review.
+        if(command.action!=="add"&&command.action!=="propose-removal") {
+            db.execute(`UPDATE kg_removals AS r SET decision=?,outcome='superseded' WHERE decision IS NULL AND (
+                (type='removeNode' AND NOT EXISTS (SELECT 1 FROM kg_nodes n
+                    WHERE n.id=r.id AND n.status='verified' AND n.version=r.version))
+                OR (type='removeLink' AND NOT EXISTS (SELECT 1 FROM kg_assertions a
+                    JOIN kg_nodes s ON s.id=a.subject AND s.status='verified'
+                    JOIN kg_nodes t ON t.id=a.object AND t.status='verified'
+                    WHERE a.id=r.id AND a.status='verified' AND a.version=r.version)))`,[batch]);
+        }
         return batch;
     }
     try {

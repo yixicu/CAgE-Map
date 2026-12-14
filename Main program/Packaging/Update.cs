@@ -72,6 +72,7 @@ public static class Updates {
     static Button button;
     static TextBlock status;
     static ProgressBar progress;
+    static CheckBox privateRepo;
     static PasswordBox access;
     static Release pending;
     static string asset;
@@ -89,12 +90,20 @@ public static class Updates {
                 Icon=BitmapFrame.Create(new Uri(Path.Combine(root,"App","M42-knowledge-graph.ico")))};
             panel.Children.Add(new TextBlock{Text="CAgE Map   "+current,FontSize=23,FontWeight=FontWeights.SemiBold,Foreground=Brushes.MidnightBlue});
             panel.Children.Add(new TextBlock{Text="yixicu/CAgE-Map   ·   Stable",Margin=new Thickness(0,3,0,14)});
-            panel.Children.Add(new TextBlock{Text="GitHub token for private releases",FontWeight=FontWeights.SemiBold});
-            access=new PasswordBox{Padding=new Thickness(7),MaxLength=512,Margin=new Thickness(0,7,0,0)};
+            privateRepo=new CheckBox{Content="Private repository"};
+            panel.Children.Add(privateRepo);
+            access=new PasswordBox{Padding=new Thickness(7),MaxLength=512,Margin=new Thickness(0,7,0,0),Visibility=Visibility.Collapsed};
             System.Windows.Automation.AutomationProperties.SetName(access,"GitHub token");
             panel.Children.Add(access);
             status=new TextBlock{TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,14,0,18)};
-            status.Text="Use a fine-grained token with read-only Contents access to this repository. It stays in memory for this window only. You can also download the installer in your signed-in browser.";
+            const string ready="Updates replace program files only. Your maps and settings stay in place.";
+            status.Text=ready;
+            privateRepo.Checked+=(s,e)=>{
+                access.Visibility=Visibility.Visible;
+                status.Text="Enter a GitHub token with read-only Contents access to this repository. It stays in this window only.";
+                access.Focus();
+            };
+            privateRepo.Unchecked+=(s,e)=>{access.Clear();access.Visibility=Visibility.Collapsed;status.Text=ready;};
             panel.Children.Add(status);
             progress=new ProgressBar{Height=4,Foreground=Brushes.SlateBlue};
             panel.Children.Add(progress);
@@ -115,21 +124,18 @@ public static class Updates {
         }
     }
     static async void Run() {
-        button.IsEnabled=access.IsEnabled=false;
-        string token=access.Password.Trim();
+        string token=privateRepo.IsChecked==true?access.Password.Trim():"";
+        if(privateRepo.IsChecked==true&&token.Length==0){
+            status.Text="Enter a read-only token or clear Private repository to check public releases.";
+            access.Focus();return;
+        }
+        button.IsEnabled=access.IsEnabled=privateRepo.IsEnabled=false;
         try {
             if(pending==null) {
                 status.Text="Checking stable releases on GitHub…";
                 progress.IsIndeterminate=true;
-                pending=await Task.Run(()=>{
-                    var channel=Channel.Parse(Channel.LatestJson(token));
-                    string json=null;
-                    Channel.Fetch(channel.AssetUrl(Channel.Manifest),token,s=>json=Release.ReadManifest(s));
-                    var verified=Release.Check(json,current,Release.Resource("publicKey"));
-                    if(verified!=null)asset=channel.Installer(verified);
-                    return verified;
-                });
-                status.Text=pending==null?"You have the latest stable version.":
+                pending=await Task.Run(()=>Channel.Check(current,token,out asset));
+                status.Text=pending==null?"CAgE Map "+current+" is up to date.":
                     "Version "+pending.version+" is available. Save your work before continuing. Setup will close and reopen CAgE Map. Your libraries will stay in place.";
                 if(pending!=null)button.Content="Download and update";
             } else {
@@ -150,20 +156,19 @@ public static class Updates {
             }
         } catch(WebException e) {
             var response=e.Response as HttpWebResponse;
-            var code=response==null?0:(int)response.StatusCode;
-            status.Text=code==401||code==403||code==404?
-                "No accessible release. Check the token, repository access and published version, or open GitHub in your browser.":
-                "Could not reach GitHub. Check the network and try again.";
-            pending=null;
-            button.Content="Check again";
-            if(response!=null)response.Dispose();
+            using(response) {
+                status.Text=response==null?"Could not reach GitHub. Check the network and try again.":
+                    Channel.Failure((int)response.StatusCode,response.Headers,token.Length>0);
+            }
         } catch(InvalidDataException e){status.Text=e.Message;}
         catch(Exception){status.Text="Could not verify or start the update. Check the release and try again.";}
         finally {
             token=null;
-            if(pending==null)access.Clear();
+            if(installing)pending=null;
+            if(pending==null){access.Clear();button.Content="Check again";}
             progress.IsIndeterminate=false;
-            button.IsEnabled=access.IsEnabled=true;
+            button.IsEnabled=true;
+            access.IsEnabled=privateRepo.IsEnabled=pending==null;
             installing=false;
         }
     }

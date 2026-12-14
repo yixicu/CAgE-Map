@@ -6,13 +6,15 @@ using System.Net;
 using System.Text;
 using System.Web.Script.Serialization;
 
-// Only numeric asset IDs from the configured repository are accepted.
-// Never follow a download URL from the manifest or send credentials to a redirect.
+// Public updates use release files directly. Only a private check uses the REST API.
 public sealed class Channel {
-    public const string Page="https://github.com/"+Release.Repo+"/releases/latest";
+    const string Releases="https://github.com/"+Release.Repo+"/releases/";
+    const string Downloads=Releases+"download/v";
+    public const string Page=Releases+"latest";
     public const string Api="https://api.github.com/repos/"+Release.Repo+"/releases/";
     public const string Latest=Api+"latest";
     public const string Manifest="CAgE-Map-windows-x64.json";
+    public const string PublicManifest=Page+"/download/"+Manifest;
     public sealed class Asset {public long id {get;set;} public string name {get;set;}}
     public string tag_name {get;set;}
     public bool draft {get;set;}
@@ -32,6 +34,22 @@ public sealed class Channel {
         if(tag_name!="v"+verified.version)throw new InvalidDataException("The release tag does not match the signed version.");
         return AssetUrl(verified.file);
     }
+    public static string PublicInstaller(Release verified,Uri taggedManifest) {
+        // Pin the download even if Latest changes while the user is reading the prompt.
+        var prefix=Downloads+verified.version+"/";
+        if(taggedManifest!=null&&taggedManifest.GetLeftPart(UriPartial.Path)!=prefix+Manifest)
+            throw new InvalidDataException("The release tag does not match the signed version.");
+        return prefix+verified.file;
+    }
+    public static Release Check(string current,string token,out string installer) {
+        var api=String.IsNullOrEmpty(token)?null:Parse(LatestJson(token));
+        string json=null;
+        var tagged=Fetch(api==null?PublicManifest:api.AssetUrl(Manifest),token,s=>json=Release.ReadManifest(s));
+        var verified=Release.Check(json,current,Release.Resource("publicKey"));
+        installer=null;
+        if(verified!=null)installer=api==null?PublicInstaller(verified,tagged):api.Installer(verified);
+        return verified;
+    }
     public static bool Trusted(Uri uri) {
         return uri.Scheme=="https"&&uri.IsDefaultPort&&uri.UserInfo==""&&
             (uri.Host=="api.github.com"||uri.Host=="github.com"||uri.Host=="release-assets.githubusercontent.com"||
@@ -40,7 +58,26 @@ public sealed class Channel {
     public static bool Authorize(Uri uri,int step) {
         return step==0&&Trusted(uri)&&uri.AbsoluteUri.StartsWith(Api,StringComparison.Ordinal);
     }
-    public static string LatestJson(string token) {
+    public static bool Allowed(Uri uri,int step,bool authenticated) {
+        if(!Trusted(uri))return false;
+        if(uri.Host=="api.github.com")return authenticated&&Authorize(uri,step);
+        if(authenticated&&step==0)return false;
+        if(uri.Host=="github.com")return uri.AbsoluteUri==PublicManifest||uri.AbsoluteUri.StartsWith(Downloads,StringComparison.Ordinal);
+        return step>0;
+    }
+    public static string Failure(int code,WebHeaderCollection headers,bool authenticated) {
+        if(code==429||(code==403&&(headers["X-RateLimit-Remaining"]=="0"||headers["Retry-After"]!=null))) {
+            long reset;
+            if(Int64.TryParse(headers["X-RateLimit-Reset"],out reset)&&reset>0&&reset<253402300799L)
+                return "GitHub rate limit reached. Try again after "+DateTimeOffset.FromUnixTimeSeconds(reset).LocalDateTime.ToString("G")+".";
+            return "GitHub rate limit reached. Try again later or open the release on GitHub.";
+        }
+        if(code==401||code==403||code==404)
+            return authenticated?"Check the token and its read access to this repository. For public releases, uncheck Private repository.":
+                "Could not open the public release file. Open GitHub to check the release or use a token for a private repository.";
+        return "Could not reach GitHub. Check the network and try again.";
+    }
+    static string LatestJson(string token) {
         string json=null;
         Fetch(Latest,token,input=>{
             using(var reader=new StreamReader(input,Encoding.UTF8)){
@@ -52,10 +89,11 @@ public sealed class Channel {
         });
         return json;
     }
-    public static void Fetch(string url,string token,Action<Stream> read) {
+    public static Uri Fetch(string url,string token,Action<Stream> read) {
         Uri uri=new Uri(url);
-        if(!Authorize(uri,0))throw new InvalidDataException("Unexpected GitHub endpoint.");
-        for(int i=0;i<6&&Trusted(uri);i++) {
+        Uri tagged=null;
+        for(int i=0;i<6&&Allowed(uri,i,!String.IsNullOrEmpty(token));i++) {
+            if(uri.AbsoluteUri.StartsWith(Downloads,StringComparison.Ordinal))tagged=uri;
             var request=(HttpWebRequest)WebRequest.Create(uri);
             request.AllowAutoRedirect=false;
             request.UserAgent="CAgE-Map-Updates";
@@ -72,7 +110,7 @@ public sealed class Channel {
                 }
                 if(code!=200)throw new InvalidDataException("Release unavailable.");
                 using(var stream=response.GetResponseStream())read(stream);
-                return;
+                return tagged;
             }
         }
         throw new InvalidDataException("Unexpected redirect from GitHub.");

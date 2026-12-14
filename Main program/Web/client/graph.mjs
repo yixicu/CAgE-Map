@@ -1,9 +1,10 @@
-import {esc,kind,secondary} from './icons.mjs';
+import {esc,kind,field,secondary} from './icons.mjs';
 import {isPicture} from './artwork.mjs';
 import {L,config} from './preferences.mjs';
-import {glyph,shapeOf,geodesic,neutral,turn,compose,rotate,face,tween,inverse,project,unproject} from './space.mjs';
+import {glyph,shapeOf,geodesic,neutral,turn,compose,rotate,face,tween,globeDrag,project,unproject} from './space.mjs';
 import {addRelief} from './relief.mjs';
-import {relationColor,scene,place,resetFrame} from './layout.mjs';
+import {relationColor,scene,place,resetFrame,spacingScale} from './layout.mjs';
+import {areaSelection} from './selection.mjs';
 import {contextMenu} from './context.mjs';
 
 const clamp=(x,lo,hi)=>Math.max(lo,Math.min(hi,x));
@@ -81,22 +82,26 @@ function trace(e,z) {
     return [line,arrows];
 }
 
-function washes(nodes,w,h,prefix) {
+function washes(nodes,prefix) {
     const groups=new Map();
-    for (const n of nodes) {
-        if (!groups.has(n.color)) groups.set(n.color,[]);
-        groups.get(n.color).push(n);
+    for(const n of nodes){
+        const key=field(n);
+        if(!groups.has(key))groups.set(key,[]);
+        groups.get(key).push(n);
     }
-    return [...groups].map(([color,row],i)=>{
-        const axis=key=>{
-            const center=row.reduce((s,n)=>s+n[key],0)/row.length;
-            const spread=Math.sqrt(row.reduce((s,n)=>s+(n[key]-center)**2,0)/row.length);
-            return [center,spread];
-        };
-        const [x,dx]=axis('x'),[y,dy]=axis('y');
-        return `<radialGradient id="${prefix}-wash-${i}"><stop stop-color="${color}" stop-opacity=".25"/>
-            <stop offset=".55" stop-color="${color}" stop-opacity=".10"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></radialGradient>
-            <ellipse cx="${x}" cy="${y}" rx="${Math.min(w*.57,107+dx*1.7)}" ry="${Math.min(h*.57,82+dy*1.7)}" fill="url(#${prefix}-wash-${i})"/>`;
+    return [...groups.values()].map((row,i)=>{
+        const color=row[0].color;
+        const mean=f=>row.reduce((s,n)=>s+f(n),0)/row.length;
+        const x=mean(n=>n.x),y=mean(n=>n.y);
+        // Orient the wash along the observed spread, including elongated branches.
+        const xx=mean(n=>(n.x-x)**2),yy=mean(n=>(n.y-y)**2),xy=mean(n=>(n.x-x)*(n.y-y));
+        const axis=Math.atan2(2*xy,xx-yy)*90/Math.PI;
+        const delta=Math.hypot(xx-yy,2*xy);
+        const rx=98+1.78*Math.sqrt((xx+yy+delta)/2);
+        const ry=78+1.78*Math.sqrt(Math.max(0,(xx+yy-delta)/2));
+        return `<radialGradient id="${prefix}-wash-${i}"><stop stop-color="${color}" stop-opacity=".26"/>
+            <stop offset=".55" stop-color="${color}" stop-opacity=".13"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></radialGradient>
+            <ellipse cx="${x}" cy="${y}" rx="${rx}" ry="${ry}" transform="rotate(${axis} ${x} ${y})" fill="url(#${prefix}-wash-${i})"/>`;
     }).join('');
 }
 function globeGrid(q,r,cx,cy) {
@@ -122,7 +127,8 @@ function globeGrid(q,r,cx,cy) {
 export function network(root,actions) {
     const {visit,inspect,choose,connect,hide}=actions;
     let data,settings,model,names,tint,w,h,drag,cam,pins,pinKey,world,regions,mini,frame,lit,runner;
-    let mode,tab,ratio,bw,bh,radius,mousePointer,usedChord=false;
+    let mode,tab,ratio,bw,bh,radius,bounds,mousePointer,usedChord=false;
+    const area=visit?areaSelection(root):null;
     const menu=visit?contextMenu({...actions,fit,dragLink}):null;
     const active=n=>n.id===settings.selected||n.group?.members.includes(settings.selected);
     const selected=()=>model.nodes.find(n=>settings.route?n.id===settings.route.ids[0]:active(n)&&!n.upper);
@@ -138,7 +144,7 @@ export function network(root,actions) {
         let guides='',stems='';
         bw=Math.min(w,h*ratio);bh=bw/ratio;
         if (mode==='sphere') {
-            radius=Math.max(30,Math.min(w,h)*.45);
+            radius=Math.max(30,Math.min(w,h)*.45*spacingScale());
             guides=globeGrid(cam.q,radius,w/2,h/2);
             for (const n of nodes) {
                 n.view=rotate(cam.q,n.unit);
@@ -166,9 +172,14 @@ export function network(root,actions) {
                 const [x,y]=project([(u-.5)*bw,(v-.5)*bh,z],cam.yaw,cam.pitch);
                 return [w/2+x,h/2+y];
             };
+            for(const p of relief?.places??[]){
+                p.u=p.average('u')+p.offsetU;
+                p.v=p.average('v')+p.offsetV;
+            }
             for (const n of nodes) [n.x,n.y]=at(n.u,n.v,levels.indexOf(n.upper||0));
+            const deck=spacingScale()/2;
             levels.forEach((level,i)=>{
-                const outline=[[0,0],[1,0],[1,1],[0,1]].map(([u,v])=>at(u,v,i));
+                const outline=[[-1,-1],[1,-1],[1,1],[-1,1]].map(([u,v])=>at(.5+u*deck,.5+v*deck,i));
                 const [x,y]=outline.reduce((a,b)=>a[0]<b[0]?a:b);
                 guides+=`<path class="deck ${i?'upper':''}" d="M${outline.join('L')}Z"/><text x="${x+12}" y="${y-9}">L${level}</text>`;
             });
@@ -180,7 +191,13 @@ export function network(root,actions) {
         }
         regions.querySelector('.guides').innerHTML=guides;
         regions.querySelector('.stems').innerHTML=stems;
-        regions.querySelector('.tints').innerHTML=config.regions?washes(nodes.filter(n=>!n.rear&&!n.upper),w,h,root.id):'';
+        regions.querySelector('.tints').innerHTML=config.regions?washes(nodes.filter(n=>!n.rear&&!n.upper),root.id):'';
+        const xs=nodes.map(n=>n.x),ys=nodes.map(n=>n.y);
+        if(mode==='sphere'){xs.push(w/2-radius,w/2+radius);ys.push(h/2-radius,h/2+radius);}
+        const left=Math.min(0,Math.min(...xs)-42),top=Math.min(0,Math.min(...ys)-32);
+        const right=Math.max(w,Math.max(...xs)+42),bottom=Math.max(h,Math.max(...ys)+44);
+        bounds={left,top,right,bottom};
+        mini?.querySelector('svg').setAttribute('viewBox',[left,top,right-left,bottom-top].join(' '));
         if (mini) mini.querySelectorAll('circle').forEach((el,i)=>{
             el.setAttribute('cx',nodes[i].x);
             el.setAttribute('cy',nodes[i].y);
@@ -191,6 +208,7 @@ export function network(root,actions) {
         world.setAttribute('transform',`translate(${cam.x} ${cam.y})`);
         if (reflow) {
             const z=cam.z;
+            area?.scale(z);
             regions.setAttribute('transform','scale('+z+')');
             const placed=[];
             const priority=n=>active(n)?4:n.onPath?3:n.upper?2:n.rear?0:1;
@@ -209,7 +227,8 @@ export function network(root,actions) {
         }
         if (runner) placeTitle();
         if (mini) {
-            mini.hidden=cam.x>=-10&&cam.y>=-10&&cam.x+w*cam.z<w+10&&cam.y+h*cam.z<h+10;
+            mini.hidden=cam.x+bounds.left*cam.z>=-10&&cam.y+bounds.top*cam.z>=-10&&
+                cam.x+bounds.right*cam.z<w+10&&cam.y+bounds.bottom*cam.z<h+10;
             const rect=mini.querySelector('rect');
             for (const [k,v] of Object.entries({x:-cam.x,y:-cam.y,width:w,height:h})) rect.setAttribute(k,v/cam.z);
         }
@@ -241,7 +260,7 @@ export function network(root,actions) {
             const path=model.nodes.filter(n=>n.onPath);
             const bounds=k=>[Math.min(...path.map(n=>n[k])),Math.max(...path.map(n=>n[k]))];
             const [left,right]=bounds('x'),[top,bottom]=bounds('y');
-            cam.z=Math.max(.2,Math.min(1,(w-108)/(right-left||1),(h-145)/(bottom-top||1)));
+            cam.z=Math.max(.025,Math.min(1,(w-108)/(right-left||1),(h-145)/(bottom-top||1)));
             cam.x=(w-(left+right)*cam.z)/2;
             cam.y=(h-(top+bottom)*cam.z)/2-23;
             position(true);
@@ -261,12 +280,19 @@ export function network(root,actions) {
         if (!world) return;
         cancelAnimationFrame(frame);
         cam.z=1;cam.manualZoom=false;
-        cam.yaw=-.09;cam.pitch=cam.layers>1?1.18:.98;
-        cam.q=mode==='sphere'&&selected()?face(neutral,selected().unit):neutral;
+        if(!area?.tool){
+            cam.yaw=-.09;cam.pitch=cam.layers>1?1.18:.98;
+            cam.q=mode==='sphere'&&selected()?face(neutral,selected().unit):neutral;
+        }
         projectScene();
         if (settings.route) return center();
         // Fit the whole surface. The separate focus command follows the selection.
-        cam.x=cam.y=0;cam.centered=false;
+        const {left,top,right,bottom}=bounds;
+        const expand=right-left>w+16||bottom-top>h+16;
+        cam.z=expand?Math.min(1,Math.max(1,w-110)/(right-left),Math.max(1,h-96)/(bottom-top)):1;
+        cam.x=(w-(left+right)*cam.z)/2;
+        cam.y=(h-(top+bottom)*cam.z)/2;
+        cam.centered=false;
         position(true);
     }
     function zoom(factor,x=w/2,y=h/2) {
@@ -276,7 +302,7 @@ export function network(root,actions) {
         cam.centered=false;
         cam.manualZoom=true;
         const prev=cam.z;
-        cam.z=clamp(prev*factor,.35,6);
+        cam.z=clamp(prev*factor,.025,6);
         cam.x=x-(x-cam.x)*cam.z/prev;
         cam.y=y-(y-cam.y)*cam.z/prev;
         frame=requestAnimationFrame(()=>position(true));
@@ -306,6 +332,7 @@ export function network(root,actions) {
         if (!data||!root.clientWidth||!root.clientHeight) return;
         cancelAnimationFrame(frame);
         menu?.close();
+        if(area?.tool)area.use('',cam);
         model=scene(data,settings,names,tint);
         const {nodes,edges,truncated}=model;
         root.classList.remove('chord');
@@ -385,7 +412,7 @@ export function network(root,actions) {
                 <circle r="10"/><path d="M-4 0h.1 M0 0h.1 M4 0h.1" stroke-width="2.4"/>
               </g>`}</g>`;
         }).join('');
-        const axes=model.cross&&mode==='plane'?`<text x="${.22*w}" y="18">${L('From','出发')} · L${data.round}</text><text x="${.78*w}" y="18">${L('To','目标')} · L${data.destinationRound}</text>`:'';
+        const axes=model.cross&&mode==='plane'?`<text x="${w/2-.28*Math.min(w,h*ratio)*spacingScale()}" y="18">${L('From','出发')} · L${data.round}</text><text x="${w/2+.28*Math.min(w,h*ratio)*spacingScale()}" y="18">${L('To','目标')} · L${data.destinationRound}</text>`:'';
         root.innerHTML=`<svg viewBox="0 0 ${w} ${h}" class="board ${mode}" aria-label="${L('Knowledge graph','知识节点和有向关系')}">
            ${symbols.length?'<defs>'+symbols.join('')+'</defs>':''}<g class="world ${settings.route?'routing':settings.selected?'selected':''}"><g class="regions"><g class="guides"></g><g class="tints"></g><g class="axes">${axes}</g><g class="stems"></g></g><g class="back-points"></g>${paths}<g class="front-points">${points}</g></g></svg>
            <button class="minimap" aria-label="${L('Map navigator','图谱导航')}" title="${L('Click to navigate','点击定位')}" hidden><svg viewBox="0 0 ${w} ${h}">${nodes.map(n=>`<circle r="${active(n)?15:8}" fill="${n.color}"/>`).join('')}<rect/></svg></button>
@@ -404,6 +431,7 @@ export function network(root,actions) {
             position();
         };
         projectScene();
+        if(!visit&&spacingScale()>1.35)return fit();
         if (settings.pan&&focusChanged&&!changed&&!settings.route&&!reset) cam.centered=false;
         if (reset||changed||cam.centered) center(!changed&&focusChanged);
         else position(true);
@@ -493,15 +521,59 @@ export function network(root,actions) {
     }
     root.oncontextmenu=e=>{
         e.preventDefault();
-        if (!usedChord&&!drag) openMenu(e,e.target.closest('[data-node],[data-edge]'));
+        if (!usedChord&&!drag&&!area?.tool) openMenu(e,e.target.closest('[data-node],[data-edge]'));
     };
     if (menu) root.parentElement.addEventListener('contextmenu',e=>{
         if (e.target===root.parentElement) {e.preventDefault();openMenu(e,null);}
     });
+    function selectTool(tool=area.tool?'':'box') {
+        if(!world)return;
+        cancel();menu?.close();highlight(null);
+        area.use(tool,cam);
+    }
+    const snapshot=list=>list.map(n=>({n,u:n.u,v:n.v,unit:n.unit,pin:Object.hasOwn(pins,n.id)?pins[n.id]:null}));
+    function restorePoints(rows){
+        for(const {n,u,v,unit} of rows)Object.assign(n,{u,v,unit});
+    }
+    function shift(rows,dx,dy,anchor,shape){
+        if(rows.some(row=>active(row.n)))cam.centered=false;
+        if(mode==='sphere'){
+            const start=rows.find(row=>row.n===anchor)??rows[0];
+            const rotation=globeDrag(cam.q,start.unit,dx/radius,dy/radius);
+            for(const {n,unit} of rows)n.unit=rotate(rotation,unit);
+            if(shape)area.slide([],0,0);
+        }else{
+            const [du,dv]=mode==='strata'?unproject(dx,dy,cam.yaw,cam.pitch):[dx,dy];
+            for(const {n,u,v} of rows){n.u=u+du/bw;n.v=v+dv/bh;}
+            if(shape)area.slide(shape,dx,dy);
+        }
+        reproject();
+    }
+    function savePositions(rows,undo=false){
+        for(const {n,pin} of rows) {
+            const value=undo?pin:mode==='sphere'?n.unit:[n.u,n.v];
+            if(value)Object.defineProperty(pins,n.id,{value,writable:true,enumerable:true,configurable:true});
+            else delete pins[n.id];
+        }
+        if(settings.manual?.key!==pinKey)localStorage.setItem(pinKey,JSON.stringify(pins));
+    }
+    function undoMove(){
+        if(!area.undo||drag)return;
+        const {rows,original}=area.undo;
+        restorePoints(rows);
+        area.restore(original);
+        savePositions(rows,true);
+        area.setUndo(null);
+        reproject();
+    }
     function begin(e,el,n,grip) {
         cancelAnimationFrame(frame);
         drag={pt:point(e),el,n,grip,old:{...cam},pointer:e.pointerId,pan:settings.pan||e.shiftKey||e.button===1};
-        if (n) Object.assign(drag,{u:n.u,v:n.v,unit:n.unit});
+        if(area?.tool&&e.button===0&&!drag.pan&&grip!=='link'){
+            root.focus({preventScroll:true});
+            const list=area.begin(drag,cam);
+            if(list)drag.rows=snapshot(list);
+        }else if(n&&!n.upper&&!drag.pan&&!grip)drag.rows=snapshot([n]);
         const pivot=mode==='strata'&&!settings.route&&selected();
         if (pivot) drag.pivot={node:pivot,x:pivot.x,y:pivot.y};
         root.setPointerCapture(e.pointerId);
@@ -560,12 +632,13 @@ export function network(root,actions) {
             if ((e.buttons&3)===3) chord(e);
             else if (drag?.chord) cancel(false);
         }
-        if (!drag&&e.pointerType==='mouse') highlight(e.target.closest(model?.relief?'.point,.arc':'.point'));
+        if (!drag&&!area?.tool&&e.pointerType==='mouse') highlight(e.target.closest(model?.relief?'.point,.arc':'.point'));
         if (!drag||e.pointerId!==drag.pointer) return;
         const {x,y}=point(e), dx=x-drag.pt.x,dy=y-drag.pt.y;
         if (!drag.moved&&Math.hypot(dx,dy)<5) return;
         drag.moved=true;
-        const {n,old}=drag;
+        const {old}=drag;
+        if(drag.trace)return area.sweep(drag,{x,y},cam,model.nodes);
         if (drag.grip) {
             if (drag.line) {
                 drag.line.setAttribute('x2',x);
@@ -579,7 +652,8 @@ export function network(root,actions) {
             return;
         }
         const a=dx/cam.z,b=dy/cam.z;
-        if (drag.pan||!n||n.upper) {
+        if(drag.rows)shift(drag.rows,a,b,drag.n,drag.original?.shape);
+        else {
             cam.centered=false;
             if (mode==='plane'||drag.pan) {
                 cam.x=old.x+dx;cam.y=old.y+dy;position();
@@ -590,18 +664,6 @@ export function network(root,actions) {
                 cam.pitch=clamp(old.pitch-b*2/h,.24,1.35);
                 reproject(drag);
             }
-        } else {
-            if (active(n)) cam.centered=false;
-            if (mode==='sphere') {
-                const view=rotate(cam.q,drag.unit);
-                const x=view[0]+a/radius,y=view[1]+b/radius;
-                const d=Math.max(1,Math.hypot(x,y));
-                n.unit=rotate(inverse(cam.q),[x/d,y/d,Math.sign(view[2]||1)*Math.sqrt(Math.max(0,1-x*x-y*y))]);
-            } else {
-                const [du,dv]=mode==='strata'?unproject(a,b,cam.yaw,cam.pitch):[a,b];
-                n.u=drag.u+du/bw;n.v=drag.v+dv/bh;
-            }
-            reproject();
         }
     };
     function activate(el,event) {
@@ -615,26 +677,27 @@ export function network(root,actions) {
     root.onpointerup=e=>{
         if (!drag||drag.pointer!==e.pointerId) return;
         if (drag.chord) return cancel(false);
-        const {el,moved,n,grip,target,pan}=drag;
+        const gesture=drag;
+        const {el,moved,n,grip,target,batch,rows}=gesture;
         cancel(false);
         if (grip==='actions') return openMenu(e,el,false,true);
         if (grip==='link') {
             if (target||!moved) connect(target?.dataset.key,n.id);
             return;
         }
-        if (!moved&&e.button===0) activate(el,e);
-        else if (moved&&n&&!n.upper&&!pan) {
-            pins[n.id]=mode==='sphere'?n.unit:[n.u,n.v];
-            if (settings.manual?.key!==pinKey) localStorage.setItem(pinKey,JSON.stringify(pins));
-            if (model.relief) draw(false);
+        if(batch)area.finish(gesture);
+        else if(!moved&&e.button===0&&!area?.tool)activate(el,e);
+        if(moved&&rows){
+            if(batch)area.setUndo({rows,original:gesture.original});
+            savePositions(rows);
         }
     };
     function cancel(restore=true) {
         if (!drag) return;
         if (restore&&drag.moved&&!drag.grip) {
             cam=drag.old;
-            const {n,u,v,unit}=drag;
-            if (n) Object.assign(n,{u,v,unit});
+            if(drag.rows)restorePoints(drag.rows);
+            if(drag.original)area.restore(drag.original);
             reproject();
         }
         if (drag.chord) root.classList.remove('chord');
@@ -645,14 +708,38 @@ export function network(root,actions) {
     }
     root.onmouseup=e=>{if (drag?.chord&&(e.buttons&3)!==3) cancel(false);};
     root.onpointercancel=root.onlostpointercapture=()=>cancel(!drag?.chord);
-    window.addEventListener('blur',()=>{if (drag?.chord) cancel(false);});
-    document.addEventListener('keydown',e=>{if (e.key==='Escape') cancel();});
+    window.addEventListener('blur',()=>cancel(!drag?.chord));
+    if(area)document.addEventListener('keydown',e=>{
+        if(e.defaultPrevented||e.isComposing||!root.clientWidth||document.querySelector('dialog[open]')||
+            e.target.closest('textarea,input,select,[contenteditable]'))return;
+        if(e.key==='Escape'&&(drag||area.tool)){
+            e.preventDefault();
+            if(drag)cancel();else selectTool('');
+            return;
+        }
+        if(!area.tool||drag||!root.parentElement.contains(e.target)||e.altKey)return;
+        if(e.ctrlKey||e.metaKey){
+            if(e.key.toLowerCase()==='z'){e.preventDefault();undoMove();}
+            return;
+        }
+        const delta={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key];
+        if(!delta||!area.members.length)return;
+        e.preventDefault();
+        const rows=snapshot(area.members),step=(e.shiftKey?24:4)/cam.z,original=area.state;
+        shift(rows,delta[0]*step,delta[1]*step,null,original.shape);
+        savePositions(rows);
+        if(!e.repeat)area.setUndo({rows,original});
+    });
     root.onkeydown=e=>{
         const el=e.target.closest('[data-node],[data-edge]');
         if (e.key==='ContextMenu'||e.key==='F10'&&e.shiftKey) {
             e.preventDefault();return openMenu(e,el,true);
         }
         if (!el) return;
+        if(area?.tool){
+            if(['Enter',' '].includes(e.key)){e.preventDefault();area.toggle(model.nodes[el.dataset.node]);}
+            return;
+        }
         if (el.matches('.point')&&!model.nodes[el.dataset.node].group&&['+','-','Delete'].includes(e.key)) {
             e.preventDefault();
             return e.key==='+'?connect(null,el.dataset.key):hide(el.dataset.key);
@@ -669,7 +756,8 @@ export function network(root,actions) {
         data=snapshot;settings=prefs;names=lookup;tint=color;
         root.classList.toggle('panning',!!prefs.pan);
         draw(reset,changed,focusChanged);
-    },fit,zoom,hint,pan(on) {
+    },fit,zoom,hint,selectTool,undoMove,pan(on) {
+        if(on&&area?.tool)selectTool('');
         settings.pan=on;
         root.classList.toggle('panning',on);
         if (on&&cam) {cancelAnimationFrame(frame);cam.centered=false;}

@@ -15,6 +15,8 @@ const fields={
     secondaryFields:{...list,items:{...str,maxLength:120},uniqueItems:true,description:'Additional fields, excluding the primary field. Omit to preserve on revision. [] clears.'},
     fieldScope:{type:'string',enum:['any','primary','secondary'],description:'Match field in either role (default), primary only or secondary only.'},
     tags:{...list,maxItems:40,items:{...str,maxLength:64}},markdown:{...str,maxLength:4000000},
+    targetType:{type:'string',enum:['node','link'],description:'Use read for a node or neighbors for a specific link ID and version.'},
+    reason:{...str,maxLength:1000,description:'Explain why the reviewed node or link should be removed.'},
     version:int(1,1e9),q:{type:'string',maxLength:256},offset:int(0,1e9),limit:int(1,100),
     basis:{...str,maxLength:8000},predicate:{...str,maxLength:64},relation:{...str,maxLength:64},predicateFilter:list,
     confidence:{...num,minimum:0,maximum:1},weight:{...num,minimum:0},given:terms,conditions:terms,
@@ -51,7 +53,7 @@ export const tools = [
     tool('vocabulary','List approved fields, types, tags and relation names','','','Names and usage counts'),
     tool('search','查找已审核知识','', 'q field fieldScope kind tags offset limit','节点摘要及下一页偏移'),
     tool('read','分段读取正文','id','offset limit','Markdown、属性、版本及语句'),
-    tool('neighbors','查看双向显式断言','id','given predicateFilter offset limit','方向、条件、证据及来源'),
+    tool('neighbors','查看双向显式断言','id','given predicateFilter offset limit','关系 ID、版本、方向、条件、证据及来源'),
     tool('path','查找条件成立的路径','id target','given predicateFilter depth direction','路径和逐步依据，不能作证明'),
     tool('suggest','按可达程度寻找候选','id','scale given predicateFilter limit','候选分数、路径与并列标记'),
     tool('observe','观察节点所在的组织与跨层流','id','round destinationRound lens given predicateFilter limit','层次、成员、流、预测和可追溯的相似候选'),
@@ -61,7 +63,8 @@ export const tools = [
     tool('pending','列出本通道待审提案','','offset limit','待审对象和版本'),
     tool('create','提交新节点，可附带最多 64 条指向正式节点或本通道已提交待审节点的关系',note,facets+' anchor relation basis links','待审批次与节点 ID'),
     tool('link','提交有向断言，两端可为正式节点或本通道待审节点','requestId id subject predicate object basis','weight confidence conditions dryRun','待审批次与断言 ID'),
-    tool('revise','提交完整替换稿，保留现行版本',note+' version',facets,'待审修订批次')
+    tool('revise','提交完整替换稿，保留现行版本',note+' version',facets,'待审修订批次'),
+    tool('remove','Propose moving a reviewed node to Trash or revoking one reviewed link. Requires human approval.','requestId targetType id version reason','dryRun','Target, version and pending batch. dryRun validates without writing.')
 ];
 export function expected(f) {
     if (f.enum) return f.enum.join(' | ');
@@ -148,6 +151,9 @@ export function failure(e) {
         'Switching maps':'Wait for the switch to finish and verify workspace before retrying',
         'Unknown tag':'Use tag names from vocabulary().tags[].value, or ask the user to add the tag in Settings',
         'Unknown observation round':'Choose a value from observe(id).rounds',
+        'Removal version changed':'Refresh id and version using read for a node or neighbors for a link. Review the current target before resubmitting.',
+        'Removal target unavailable':'Choose a reviewed node ID from read or a reviewed link ID from neighbors. Pending drafts can be rejected in Review.',
+        'Removal already pending':'Check pending for the existing request or ask the reviewer to decide it.',
         'Revision conflict':'Read the current version and rebase your proposal before retrying',
         'Request conflict':'Use identical parameters for a retry or choose a new requestId',
         'Node unavailable':'Use an existing, reviewed ID returned by search',

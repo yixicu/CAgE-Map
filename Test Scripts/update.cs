@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Net;
 using System.Text;
 using System.Security.Cryptography;
 using System.Web.Script.Serialization;
@@ -30,6 +31,25 @@ class UpdateTest {
         }
         var release=Release.Check(json,"0.9.9",pub);
         Require(release.version==v);
+        const string downloads="https://github.com/yixicu/CAgE-Map/releases/download/";
+        var direct=new Uri(Channel.PublicManifest);
+        var tagged=new Uri(downloads+"v"+v+"/"+Channel.Manifest);
+        var cdn=new Uri("https://release-assets.githubusercontent.com/example");
+        Require(direct.AbsoluteUri=="https://github.com/yixicu/CAgE-Map/releases/latest/download/CAgE-Map-windows-x64.json");
+        Require(Channel.Allowed(direct,0,false)&&Channel.Allowed(tagged,1,false)&&Channel.Allowed(cdn,2,false));
+        var pinned=Channel.PublicInstaller(release,tagged);
+        Require(pinned==downloads+"v"+v+"/"+file&&Channel.Allowed(new Uri(pinned),0,false));
+        Refuse(()=>Channel.PublicInstaller(release,new Uri(downloads+"v1.0.0/"+Channel.Manifest)));
+        Require(!Channel.Allowed(new Uri(Channel.Latest),0,false)&&!Channel.Allowed(new Uri(Channel.Latest),1,false));
+        Require(!Channel.Allowed(direct,0,true)&&!Channel.Allowed(cdn,0,false));
+        Require(!Channel.Allowed(new Uri("https://github.com/other/repo/releases/download/v1/a"),1,false));
+        Require(!Channel.Allowed(new Uri("https://release-assets.githubusercontent.com.example.org/a"),2,false));
+        Require(Channel.Allowed(new Uri(Channel.Latest),0,true)&&Channel.Allowed(cdn,1,true));
+        var headers=new WebHeaderCollection {{"X-RateLimit-Remaining","0"},{"X-RateLimit-Reset","1797262000"}};
+        Require(Channel.Failure(403,headers,true).Contains("limit")&&Channel.Failure(403,headers,true).Contains("after"));
+        Require(Channel.Failure(429,new WebHeaderCollection(),false).Contains("limit"));
+        Require(Channel.Failure(404,new WebHeaderCollection(),false).Contains("public"));
+        Require(!Channel.Failure(403,new WebHeaderCollection(),true).Contains("limit"));
         var metadata=new JavaScriptSerializer().Serialize(new {tag_name="v"+v,draft=false,prerelease=false,
             assets=new[]{new {name=Channel.Manifest,id=123L},new {name=file,id=12345678901L}}});
         var channel=Channel.Parse(metadata);
@@ -56,6 +76,6 @@ class UpdateTest {
         };
         save(body);body[1]^=1;
         Refuse(()=>save(body));Refuse(()=>save(new byte[3]));Refuse(()=>save(new byte[100]));
-        Console.WriteLine("Updates passed signature, tamper, version, host, size and digest checks.");
+        Console.WriteLine("Public direct links, private API, redirects, rate limits, signatures, versions and file integrity passed.");
     }
 }

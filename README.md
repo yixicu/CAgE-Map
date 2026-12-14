@@ -33,12 +33,16 @@ Windows installers currently lack an Authenticode signature. To verify a downloa
 | Write a note | Choose **New**, enter a title and body, then set a type, a primary field and any secondary fields. Add a link for each premise or related result. |
 | Write a formula | Use **∑** in the Markdown editor, then type a command or a short name such as `rho`. See [Writing formulas](#writing-formulas). |
 | Explore | Press `Ctrl+K` to search. Right-click a node, a link or the canvas for actions. Hover over a node or group, or focus it with the keyboard, to scroll a long label. Use separate tabs to compare views. |
-| Arrange the graph | Choose **Branches** for a dense center and outward branches by field, **Field** for more separation, or **Layers** to trace prerequisites. Adjust spacing and repulsion in **Settings → Graph**. |
+| Arrange the graph | Choose **Branches** to follow prerequisites outward, **Field** for wider gaps between fields, or **Layers** for a step-by-step view. Adjust spacing and repulsion in **Settings → Graph**. |
 | Move a group | In the graph toolbar, choose **Select and move**. Press `B` for a box or `L` for a lasso, then drag inside the selection. Use arrow keys to nudge, `Ctrl+Z` to undo the last move while the tool is open, and `Esc` to exit. |
 | Change scale | Switch between individual nodes and groups. Compare shared foundations, applications and link strength. Use **Potential links** to inspect the evidence for a candidate. |
 | Review proposals | Open **Review**. Select rows or use **Select all** across pages. When sources are mixed, **Select AI** selects new AI proposals. Check the affected nodes and links, then confirm **Approve** or **Reject**. |
 | Customize | Choose a palette in **Settings → Appearance**. In **Settings → Graph → Shapes by type**, select a type and choose a shape or import an icon. |
 | Share | Use **Export → Full graph package** for a single map. **Import** also accepts a closed CAgE Map database, Markdown and plain text. |
+
+In **Branches**, a premise with one link can sit near the result it supports. Multiple premises help determine where their branches meet. Background colors follow the primary fields. Changing the layout leaves the underlying relationships, observation scales and suggestions intact.
+
+Choose **Fit view** to see long branches or **Center on selection** to follow a node. Saved manual positions take priority after an update. To discard them for the current layout, choose **View & filters → Restore automatic layout**.
 
 Ordinary shapes use the primary field color with secondary fields stacked behind them. Custom icons keep their original colors. The number in the lower-right corner counts secondary fields. Icons and palettes belong to your local display preferences.
 

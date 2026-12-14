@@ -1,6 +1,7 @@
 import {field} from './icons.mjs';
 
 const tau=2*Math.PI;
+const wrap=a=>Math.atan2(Math.sin(a),Math.cos(a));
 const byId=(a,b)=>a.node.id<b.node.id?-1:a.node.id>b.node.id?1:0;
 
 // Longest prerequisite chain in the DAG of strongly connected components.
@@ -26,6 +27,11 @@ function rank(points) {
         p.rank=c.rank;
         for(const q of p.next) if(q.component!==c) q.component.rank=Math.max(c.rank+1,q.component.rank);
     }
+    // The reverse pass reserves room for every later consequence, including joins.
+    for (const c of components.reverse()) {
+        c.tail=0;
+        for(const p of c.members)for(const q of p.next)if(q.component!==c)c.tail=Math.max(c.tail,1+q.component.tail);
+    }
     return Math.max(0,...points.map(p=>p.rank));
 }
 
@@ -42,11 +48,14 @@ function sectors(points) {
         links.set(q.sector,(links.get(q.sector)||0)+1);
     }
     const rest=[...fields.values()].sort((a,b)=>b.size-a.size);
+    // The sectors wrap around. Save a neighbour of the first field for the
+    // other side of the seam when two continuations have equal support.
     const order=[rest.shift()];
     while(rest.length) {
         const links=order.at(-1).links;
+        const score=f=>(links.get(f)||0)-.5*(order[0].links.get(f)||0);
         let best=0;
-        for(let i=1;i<rest.length;i++) if((links.get(rest[i])||0)>(links.get(rest[best])||0))best=i;
+        for(let i=1;i<rest.length;i++) if(score(rest[i])>score(rest[best]))best=i;
         order.push(rest.splice(best,1)[0]);
     }
     return order;
@@ -136,7 +145,8 @@ function spread(points,depth,fieldMode) {
         p.score=Math.log2(1+p.near.size)+p.shell+Number(!p.prev.size&&p.next.size>1);
         p.distance=Infinity;
     }
-    const hub=points.reduce((a,b)=>a.score>=b.score?a:b);
+    // A popular downstream result cannot serve as the origin of its own prerequisites.
+    const hub=points.filter(p=>!p.rank).reduce((a,b)=>a.score>=b.score?a:b);
     const queue=[hub];
     hub.distance=0;
     for(const p of queue)for(const q of p.near)if(q.distance===Infinity) {
@@ -145,11 +155,19 @@ function spread(points,depth,fieldMode) {
     const fields=sectors(points),maxHop=Math.min(6,Math.max(1,queue.at(-1).distance));
     if(hub.near.size>1)hub.center=true;
     for(const p of points){
-        const level=p.rank/Math.max(1,depth),hop=Math.min(1,p.distance/maxHop);
-        const central=p.score/Math.max(hub.score,1);
-        p.leaf=p.near.size<=1;
-        p.radius=p.center?0:p.leaf?.94:.18+.32*hop+.26*level+.15*(1-central);
-        if(fieldMode&&!p.center)p.radius=.28+.68*p.radius;
+        p.leaf=p.near.size<=1&&!p.next.size;
+        if(p.center)p.radius=0;
+        else if(p.rank||p.component.tail){
+            // A one-edge source can feed a late join. It belongs just upstream of
+            // that join, while a one-edge consequence can use most of the slack.
+            const slack=depth-p.rank-p.component.tail;
+            const t=(p.rank+slack*(p.component.tail ? .52 : .88))/depth;
+            p.radius=.11+.86*t;
+        }else{
+            const hop=Math.min(1,p.distance/maxHop),central=p.score/Math.max(hub.score,1);
+            p.radius=p.leaf ? .94 : .18+.32*hop+.15*(1-central);
+        }
+        if(fieldMode&&!p.center)p.radius=.18+.78*p.radius;
     }
     // Each node gets one angular parent, chosen among closer neighbours in the same
     // field. Other contacts are retained as springs and remain visible on the canvas.
@@ -184,7 +202,24 @@ function spread(points,depth,fieldMode) {
             start+=width;
         }
     }
-    for(const f of fields)fan(f.roots,f.angle,f.span*(fields.length===1?1:fieldMode?.73:.88),f.mass);
+    // Redistribute the available angles by neighbour averages. Secondary
+    // parents now influence the order without pulling a branch across a field.
+    for(const f of fields){
+        f.half=f.span*(fields.length===1 ? .5 : fieldMode ? .36 : .415);
+        fan(f.roots,f.angle,2*f.half,f.mass);
+        const row=points.filter(p=>!p.center&&p.sector===f);
+        if(row.length<2)continue;
+        for(let step=0;step<9;step++){
+            const angles=row.map(p=>p.angle).sort((a,b)=>a-b);
+            for(const p of row) {
+                let sum=p.angle,count=1;
+                for(const q of p.near)if(!q.center&&q.sector===f){sum+=q.angle;count++;}
+                p.order=sum/count;
+            }
+            row.sort((a,b)=>a.order-b.order||byId(a,b));
+            row.forEach((p,i)=>p.angle=.3*angles[i]+.7*p.order);
+        }
+    }
     // Wide fans need multiple radial lanes. Offset neighbouring spokes rather than
     // forcing hundreds of leaves onto the same circumference.
     const leaves=points.filter(p=>p.leaf).sort((a,b)=>a.angle-b.angle);
@@ -197,35 +232,40 @@ function spread(points,depth,fieldMode) {
     });
 }
 
-// Try local exchanges within a field and a radial tier. The point set stays fixed,
-// so an exchange cannot reduce clearance. Bound the work on dense many-to-many maps.
+// Only search where chords cross. Try nearby angles and feasible distances,
+// keeping each candidate in its field and between prerequisites and successors.
 function untangle(points,w,h) {
-    if(points[0].spiral||points[0].row||points.reduce((n,p)=>n+p.near.size,0)>480)return;
+    if(points.reduce((n,p)=>n+p.near.size,0)>480)return;
     const links=[];
     for(const p of points) {
-        p.r=Math.hypot(p.x/w-.5,p.y/h-.5);
-        p.lines=[];
-    }
-    for(const p of points)for(const q of p.near)if(byId(p,q)<0){
-        const edge={p,q};
-        p.lines.push(edge);q.lines.push(edge);links.push(edge);
+        p.r=Math.hypot(2*p.x/w-1,2*p.y/h-1);
+        for(const q of p.near)if(byId(p,q)<0)links.push({p,q});
     }
     const side=(a,b,c)=>(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);
     const crosses=(a,b,c,d)=>side(a,b,c)*side(a,b,d)<0&&side(c,d,a)*side(c,d,b)<0;
-    let budget=140000;
-    function cost(lines) {
-        let total=0,inward=0;
-        for(const {p,q} of lines){
-            total+=.4*(((p.x-q.x)/w)**2+((p.y-q.y)/h)**2);
-            if(p.component!==q.component&&(p.next.has(q)&&p.r>q.r+.004||q.next.has(p)&&q.r>p.r+.004))inward++;
+    const margin=Math.min(84,.06*Math.sqrt(w*h));
+    const distance=p=>Math.hypot(p.x-w/2,p.y-h/2);
+    let budget=1_000_000;
+    function loss(p) {
+        let total=0;
+        for(const n of points)if(n!==p){
+            const r=((n.x-p.x)**2+(n.y-p.y)**2)/(margin*margin);
+            if(r<1)total+=.5*(1-r)**2;
+        }
+        for(const {p:a,q:b} of links)if(p!==a&&p!==b){
+            // Crossing counts alone reward passing directly through a junction.
+            const dx=b.x-a.x,dy=b.y-a.y,span=dx*dx+dy*dy;
+            const t=(p.x-a.x)*dx+(p.y-a.y)*dy;
+            if(t>0&&t<span&&side(a,b,p)**2<21**2*span)total+=1;
+        }
+        for(const q of p.near){
+            total+=(p.sector===q.sector?8:.16)*(((p.x-q.x)/w)**2+((p.y-q.y)/h)**2);
             for(const link of links)if(crosses(p,q,link.p,link.q))total++;
         }
-        return {total,inward};
+        budget-=p.near.size*links.length;
+        return total;
     }
-    function swap(p,q) {
-        [p.x,q.x]=[q.x,p.x];[p.y,q.y]=[q.y,p.y];[p.r,q.r]=[q.r,p.r];
-    }
-    for(let step=0;step<3;step++){
+    for(let step=0;step<5;step++){
         const busy=new Set();
         for(let i=0;i<links.length;i++)for(let j=0;j<i;j++){
             const a=links[i],b=links[j];
@@ -234,16 +274,34 @@ function untangle(points,w,h) {
             }
         }
         let changed=false;
-        for(const p of busy)if(p.free)for(const q of points){
-            if(p===q||!q.free||p.field!==q.field||p.leaf!==q.leaf||Math.abs(p.r-q.r)>.125)continue;
-            const lines=p.lines.concat(q.lines);
-            budget-=2*lines.length*links.length;
-            if(budget<0)return;
-            const previous=cost(lines);
-            swap(p,q);
-            const next=cost(lines);
-            if(next.inward<=previous.inward&&next.total+.1<previous.total)changed=true;
-            else swap(p,q);
+        for(const p of busy)if(p.free){
+            let best=loss(p),px=p.x,py=p.y,pr=p.r;
+            const a=Math.atan2((py-h/2)/h,(px-w/2)/w);
+            let low=p.leaf ? .62 : .1,high=.91,inside=0,outside=Infinity;
+            if(!p.rank&&!p.component.tail){
+                low=Math.max(low,p.r-.08);high=Math.min(high,p.r+.08);
+            }
+            for(const q of p.prev)if(q.component!==p.component){
+                low=Math.max(low,q.r+.03);inside=Math.max(inside,distance(q)+8);
+            }
+            for(const q of p.next)if(q.component!==p.component){
+                high=Math.min(high,q.r-.03);outside=Math.min(outside,distance(q)-8);
+            }
+            for(let i=-7;i<=7&&budget>0;i++){
+                const angle=a+i*.14;
+                if(Math.abs(wrap(angle-p.sector.angle))>p.sector.half)continue;
+                const dx=w/2*Math.cos(angle),dy=h/2*Math.sin(angle),k=Math.hypot(dx,dy);
+                const lo=Math.max(low,inside/k),hi=Math.min(high,outside/k);
+                if(lo>hi)continue;
+                for(const r of [p.r,lo,hi,(lo+hi)/2]){
+                    if(r<lo||r>hi||budget<=0)continue;
+                    p.x=w/2+dx*r;p.y=h/2+dy*r;
+                    const cost=loss(p);
+                    if(cost<best-.03){best=cost;px=p.x;py=p.y;pr=r;changed=true;}
+                }
+            }
+            p.x=px;p.y=py;p.r=pr;
+            if(budget<=0)return;
         }
         if(!changed)break;
     }
@@ -255,7 +313,14 @@ export function arrange(nodes,edges,w,h,mode,config) {
         if(n&&!n.fixed){n.x=w/2;n.y=h/2;}
         return;
     }
-    const points=nodes.map(node=>({node,field:field(node),near:new Set(),prev:new Set(),next:new Set(),children:[]})).sort(byId);
+    // Keep solver state off the render model and give all hot coordinates the same shape.
+    const points=nodes.map(node=>({
+        node,field:field(node),near:new Set(),prev:new Set(),next:new Set(),children:[],
+        x:0,y:0,ax:0,ay:0,dx:0,dy:0,vx:0,vy:0,r:0,cap:0,scale:0,length:0,
+        radius:0,angle:0,free:false,center:false,leaf:false,sector:null,
+        index:0,low:0,component:null,rank:0,shell:0,score:0,degree:0,distance:0,
+        side:0,order:0,mass:0,floor:0,spiral:false,row:false
+    })).sort(byId);
     const find=new Map(points.map(p=>[p.node,p]));
     for(const e of edges) {
         const a=find.get(e.a),b=find.get(e.b);
@@ -270,21 +335,57 @@ export function arrange(nodes,edges,w,h,mode,config) {
     const depth=rank(points);
     if(mode==='layers')return columns(points,w,h,config.axis==='vertical');
     if(!chain(points,depth,w,h))spread(points,depth,mode==='field');
+    // Reserve space along deep branches before repulsion can fold a long
+    // run into a zigzag. Translate the frame, never scale manual positions.
+    const branched=!!points[0].sector;
+    const zoom=branched?Math.max(1,(depth-3)*115/Math.min(w,h)):1;
+    const left=w*(zoom-1)/2,top=h*(zoom-1)/2;
+    w*=zoom;h*=zoom;
     const rx=points[0].spiral?w*.435:w/2-56,ry=points[0].spiral?h*.435:h/2-48;
     const repel=Math.sqrt(config.repulsion/100);
     const incremental=points.some(p=>p.node.fixed);
     for(const p of points) {
         if(!p.row){
-            const angle=p.angle??0;
+            const angle=p.angle;
             p.ax=w/2+rx*p.radius*Math.cos(angle);
             p.ay=h/2+ry*p.radius*Math.sin(angle);
         }
-        p.x=p.node.fixed?p.node.x:p.ax;
-        p.y=p.node.fixed?p.node.y:p.ay;
+        p.x=p.node.fixed?p.node.x+left:p.ax;
+        p.y=p.node.fixed?p.node.y+top:p.ay;
         p.free=!p.node.fixed&&(!p.center||incremental);
     }
-    // Anchors retain branch direction. Cap the pull of busy hubs, and resolve
-    // nearby collisions in an ellipse wider than tall to leave space for labels.
+    // A wide viewport stretches horizontal spokes. Reserve radial clearance
+    // backwards from the tips, then advance from sources in both the normalized
+    // frame and screen space. Cycles have no internal precedence.
+    const ordered=branched?points.slice().sort((a,b)=>a.rank-b.rank):[];
+    const stepSize=.42/Math.max(6,depth),pixel=stepSize*Math.min(w,h)*.4;
+    function constrain() {
+        for(let i=ordered.length-1;i>=0;i--) {
+            const p=ordered[i];
+            const x=2*p.x/w-1,y=2*p.y/h-1;
+            p.length=Math.hypot(x,y);
+            const f=p.sector;
+            const delta=wrap(Math.atan2(y,x)-f.angle);
+            const angle=f.angle+(p.free?Math.max(-f.half,Math.min(f.half,delta)):delta);
+            p.vx=w*Math.cos(angle);p.vy=h*Math.sin(angle);
+            p.scale=Math.hypot(p.vx,p.vy);
+            if(!p.free){p.cap=p.length;continue;}
+            p.cap=.92;
+            for(const q of p.next)if(p.component!==q.component)
+                p.cap=Math.min(p.cap,q.cap-stepSize,(q.cap*q.scale-pixel)/p.scale);
+            // Keep a single oblique bridge from collapsing the whole fan.
+            p.cap=Math.max((.92-p.component.tail*stepSize)*.8,p.cap);
+        }
+        for(const p of ordered)if(p.free){
+            let min=0;
+            for(const q of p.prev)if(p.component!==q.component)
+                min=Math.max(min,q.length+stepSize,(q.length*q.scale+pixel)/p.scale);
+            p.length=Math.min(p.cap,Math.max(min,p.length));
+            p.x=w/2+p.length*p.vx/2;
+            p.y=h/2+p.length*p.vy/2;
+        }
+    }
+    // Repel in an ellipse wider than tall to leave room for captions.
     const gapX=119*(.6+.4*repel),gapY=86*(.6+.4*repel);
     const pull=.022*config.attraction/100;
     for(let step=0;step<58;step++) {
@@ -293,7 +394,7 @@ export function arrange(nodes,edges,w,h,mode,config) {
             p.dx=(p.ax-x)*.095;p.dy=(p.ay-y)*.095;
             if(!p.free)continue;
             for(const q of p.near){
-                const force=pull*(q.field===p.field?1:mode==='field'?.09:.36)/Math.sqrt(p.near.size);
+                const force=pull*(q.field===p.field?1:mode==='field' ? .02 : .055)/Math.sqrt(p.near.size);
                 p.dx+=(q.x-x)*force;p.dy+=(q.y-y)*force;
             }
         }
@@ -313,14 +414,18 @@ export function arrange(nodes,edges,w,h,mode,config) {
         for(const p of points)if(p.free){
             const x=(p.x+p.dx-w/2)/rx,y=(p.y+p.dy-h/2)/ry;
             const d=Math.hypot(x,y);
-            const radius=p.spiral?p.radius:Math.min(1,Math.max(p.floor||0,d));
+            const radius=p.spiral?p.radius:Math.min(1,Math.max(p.floor,d));
             const k=p.row?1:radius/(d||1);
             p.x=w/2+x*k*rx;p.y=h/2+y*k*ry;
         }
+        if(branched)constrain();
     }
-    // Resolve residual overlaps without moving pins or squeezing the rim back in.
-    const gap=72+Math.min(18,repel*9);
-    for(let step=0;step<12;step++){
+    if(branched)untangle(points,w,h);
+    // Allow a little slack at the end. Pins and legible spacing take precedence
+    // when a narrow sector cannot fit every glyph.
+    const size=72+Math.min(18,repel*9);
+    for(let step=0;step<18;step++){
+        const gap=step<12?size:size*.78;
         let done=true;
         for(let i=0;i<points.length;i++)for(let j=0;j<i;j++){
             const p=points[i],q=points[j];
@@ -335,7 +440,8 @@ export function arrange(nodes,edges,w,h,mode,config) {
             done=false;
         }
         if(done)break;
+        if(branched&&step<12)constrain();
     }
-    untangle(points,w,h);
-    for(const p of points){p.node.x=p.x;p.node.y=p.y;}
+
+    for(const p of points)if(!p.node.fixed){p.node.x=p.x-left;p.node.y=p.y-top;}
 }

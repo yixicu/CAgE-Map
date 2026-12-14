@@ -83,25 +83,29 @@ function trace(e,z) {
 }
 
 function washes(nodes,prefix) {
-    const groups=new Map();
-    for(const n of nodes){
+    // Limit each halo to the closest other field. A stray pin or a long
+    // branch cannot stretch the background across unrelated territory.
+    const colors=new Map();
+    const row=nodes.map(n=>{
         const key=field(n);
-        if(!groups.has(key))groups.set(key,[]);
-        groups.get(key).push(n);
-    }
-    return [...groups.values()].map((row,i)=>{
-        const color=row[0].color;
-        const mean=f=>row.reduce((s,n)=>s+f(n),0)/row.length;
-        const x=mean(n=>n.x),y=mean(n=>n.y);
-        // Orient the wash along the observed spread, including elongated branches.
-        const xx=mean(n=>(n.x-x)**2),yy=mean(n=>(n.y-y)**2),xy=mean(n=>(n.x-x)*(n.y-y));
-        const axis=Math.atan2(2*xy,xx-yy)*90/Math.PI;
-        const delta=Math.hypot(xx-yy,2*xy);
-        const rx=98+1.78*Math.sqrt((xx+yy+delta)/2);
-        const ry=78+1.78*Math.sqrt(Math.max(0,(xx+yy-delta)/2));
-        return `<radialGradient id="${prefix}-wash-${i}"><stop stop-color="${color}" stop-opacity=".26"/>
-            <stop offset=".55" stop-color="${color}" stop-opacity=".13"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></radialGradient>
-            <ellipse cx="${x}" cy="${y}" rx="${rx}" ry="${ry}" transform="rotate(${axis} ${x} ${y})" fill="url(#${prefix}-wash-${i})"/>`;
+        if(!colors.has(key))colors.set(key,{id:prefix+'-wash-'+colors.size,color:n.color});
+        return {n,key,id:colors.get(key).id};
+    });
+    const gradients=[...colors.values()].map(({id,color})=>`<radialGradient id="${id}">
+        <stop stop-color="${color}" stop-opacity=".19"/>
+        <stop offset="1" stop-color="${color}" stop-opacity="0"/></radialGradient>`);
+    return gradients.join('')+row.map(({n,key,id})=>{
+        let near=120**2,foreign=Infinity,density=0;
+        for(const other of row)if(n!==other.n){
+            const d=(n.x-other.n.x)**2+(n.y-other.n.y)**2;
+            if(other.key===key){
+                near=Math.min(near,d);
+                density+=Math.max(0,1-d/112**2);
+            }
+            else foreign=Math.min(foreign,d);
+        }
+        const r=Math.min(Math.sqrt(foreign),Math.max(96,1.65*Math.sqrt(near)));
+        return `<circle cx="${n.x}" cy="${n.y}" r="${r}" opacity="${1/(1+.23*density)}" fill="url(#${id})"/>`;
     }).join('');
 }
 function globeGrid(q,r,cx,cy) {
@@ -128,6 +132,7 @@ export function network(root,actions) {
     const {visit,inspect,choose,connect,hide}=actions;
     let data,settings,model,names,tint,w,h,drag,cam,pins,pinKey,world,regions,mini,frame,lit,runner;
     let mode,tab,ratio,bw,bh,radius,bounds,mousePointer,usedChord=false;
+    const fitPadding=16;
     const area=visit?areaSelection(root):null;
     const menu=visit?contextMenu({...actions,fit,dragLink}):null;
     const active=n=>n.id===settings.selected||n.group?.members.includes(settings.selected);
@@ -227,8 +232,8 @@ export function network(root,actions) {
         }
         if (runner) placeTitle();
         if (mini) {
-            mini.hidden=cam.x+bounds.left*cam.z>=-10&&cam.y+bounds.top*cam.z>=-10&&
-                cam.x+bounds.right*cam.z<w+10&&cam.y+bounds.bottom*cam.z<h+10;
+            mini.hidden=cam.x+bounds.left*cam.z>=-fitPadding&&cam.y+bounds.top*cam.z>=-fitPadding&&
+                cam.x+bounds.right*cam.z<=w+fitPadding&&cam.y+bounds.bottom*cam.z<=h+fitPadding;
             const rect=mini.querySelector('rect');
             for (const [k,v] of Object.entries({x:-cam.x,y:-cam.y,width:w,height:h})) rect.setAttribute(k,v/cam.z);
         }
@@ -288,10 +293,11 @@ export function network(root,actions) {
         if (settings.route) return center();
         // Fit the whole surface. The separate focus command follows the selection.
         const {left,top,right,bottom}=bounds;
-        const expand=right-left>w+16||bottom-top>h+16;
+        const expand=right-left>w+fitPadding||bottom-top>h+fitPadding;
         cam.z=expand?Math.min(1,Math.max(1,w-110)/(right-left),Math.max(1,h-96)/(bottom-top)):1;
-        cam.x=(w-(left+right)*cam.z)/2;
-        cam.y=(h-(top+bottom)*cam.z)/2;
+        // The small padding allowance must not shift a frame that already fits.
+        cam.x=expand?(w-(left+right)*cam.z)/2:0;
+        cam.y=expand?(h-(top+bottom)*cam.z)/2:0;
         cam.centered=false;
         position(true);
     }

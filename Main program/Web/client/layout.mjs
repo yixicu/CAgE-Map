@@ -109,16 +109,17 @@ function layout({nodes,edges,center,cross},w,h,pins,mode,unit) {
     // Test just the nearby obstacles once per edge. A curve can clear a sibling
     // even when the straight chord of a wide branch passes through it.
     if (edges.length>240) return;
-    const candidates=[10,-10,35,-35,65,-65,95,-95,130,-130,165,-165];
+    // Keep a clear span straight. A mandatory bend makes adjacent spokes cross again.
+    const candidates=[0,12,-12,27,-27,65,-65,95,-95,130,-130,165,-165];
     const cost=new Float64Array(candidates.length);
     for(const e of edges){
         const {a,b}=e;
         if(a===b||e.bend!==12)continue;
         const dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy)||1;
         const length=d*unit;
-        let count=2;
+        let count=3;
         while(count<candidates.length&&candidates[count]<length*.62+12)count+=2;
-        for(let i=0;i<count;i++)cost[i]=Math.abs(candidates[i])*.09;
+        for(let i=0;i<count;i++)cost[i]=Math.abs(candidates[i])*.22;
         for(const n of nodes) {
             if(n===a||n===b)continue;
             const t=((n.x-a.x)*dx+(n.y-a.y)*dy)/(d*d);

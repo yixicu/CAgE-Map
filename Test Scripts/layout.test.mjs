@@ -8,14 +8,14 @@ const {scene,place}=await import('../Main program/Web/client/layout.mjs');
 const {config}=await import('../Main program/Web/client/preferences.mjs');
 
 import {fixture} from './layout-fixture.mjs';
-function project(graph,mode='network',tab={},pins={},selected='',sameTint=false){
+function project(graph,mode='network',tab={},pins={},selected='',sameTint=false,w=1100,h=760){
     const data={round:0,destinationRound:0,...graph};
     const settings={mode,hidden:[],omit:[],focus:selected,depth:0};
     const tint=n=>sameTint?'violet':n.facets.field[0];
     const model=scene(data,settings,null,tint);
-    place(data,model,settings,null,tint,tab,mode,pins,1100,760);
+    place(data,model,settings,null,tint,tab,mode,pins,w,h);
     for(const n of model.nodes) {
-        n.x=(n.u-.5)*1100;n.y=(n.v-.5)*760;
+        n.x=(n.u-.5)*w;n.y=(n.v-.5)*h;
         n.d=Math.hypot((n.u-.5)*2,(n.v-.5)*2);
         assert(Number.isFinite(n.d));
     }
@@ -168,4 +168,73 @@ test('Layers have room for wide and deep proofs in both orientations',()=>{
             }
         }
     }finally{config.axis=old;}
+});
+
+// Disjoint exercises meet at shared prerequisites and multi-parent joins.
+function joinedBranches(){
+    const nodes=[],edges=[];
+    function add(id,field,...parents) {
+        nodes.push({id,title:id,facets:{field:[field]}});
+        for(const p of parents){
+            const e={id:'e'+edges.length,verdict:'met'};
+            edges.push(edges.length%3?{...e,subject:id,object:p,predicate:'Requires',order:-1}
+                :{...e,subject:p,object:id,predicate:'Derives',order:1});
+        }
+        return id;
+    }
+    const root=add('root','Base'), shared=add('shared','Base',root);
+    for(const field of ['A','B','C','D']){
+        const node=(i,...inputs)=>add(field+i,field,...inputs);
+        const start=node(1,shared),left=node(2,start),right=node(3,start);
+        const join=node(4,left,right,node(5));
+        const step=node(6,join),other=node(7,node(8));
+        node(9,node(10,step,other));
+        node(11,step);node(12,node(13,right));node(14,left);
+        node(15,node(16,node(17,start)));
+    }
+    return {nodes,edges};
+}
+
+test('Multiple parents and one-link premises keep their sectors and outward order',()=>{
+    const graph=joinedBranches();
+    for(const [w,h] of [[1100,760],[760,850],[1600,760]]) {
+        const m=project(graph,'network',{}, {},'',false,w,h);
+        assert.equal(m.edges.length,graph.edges.length);
+        const radius=n=>Math.hypot(n.x,n.y);
+        for(const {a,b,order} of m.edges){
+            assert((b.d-a.d)*order>0,`normalized order of ${a.id}, ${b.id}`);
+            assert((radius(b)-radius(a))*order>0,`screen order of ${a.id}, ${b.id}`);
+        }
+        // Each noncentral field occupies a single angular interval, including the seam.
+        const ring=m.nodes.filter(n=>n.color!=='Base').sort((a,b)=>Math.atan2(a.y,a.x)-Math.atan2(b.y,b.x));
+        const transitions=ring.filter((n,i)=>ring.at(i-1).color!==n.color);
+        assert.equal(transitions.length,4);
+        const {crosses,minGap}=measure(m);
+        assert(crosses<16&&minGap>40);
+    }
+});
+
+test('Deep forks can grow beyond the viewport without folding back or dropping a pin',()=>{
+    const nodes=[],edges=[];
+    const node=(id,field)=>nodes.push({id,title:id,facets:{field:[field]}});
+    node('root','Base');
+    for(const field of ['A','B','C']){
+        let parent='root';
+        for(let i=1;i<=24;i++){
+            const id=field+i;
+            node(id,field);
+            edges.push({id,subject:id,object:parent,predicate:'Requires',order:-1,verdict:'met'});
+            parent=id;
+        }
+    }
+    const graph={nodes,edges},tab={};
+    const m=project(graph,'network',tab);
+    assert(m.nodes.some(n=>n.d>1));
+    assert(m.edges.every(e=>e.a.d>e.b.d));
+    const stats=measure(m);
+    assert.equal(stats.crosses,0);
+    assert(stats.minGap>32);
+    const pin=[.29,.83];
+    const pinned=project(graph,'network',tab,{A5:pin}).nodes.find(n=>n.id==='A5');
+    assert.deepEqual([pinned.u,pinned.v],pin);
 });

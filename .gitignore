@@ -1,0 +1,23 @@
+/Dependencies/
+/Installer/
+/Libraries/
+/Runtime/
+/Test Scripts/package-*/
+/Test Scripts/web-check/
+**/node_modules/
+**/target/
+*.exe
+*.pem
+*.key
+*.pfx
+*.p12
+*.db
+*.db-shm
+*.db-wal
+*.sqlite*
+*.log
+*.path
+.env
+.env.*
+agent.json
+browser.json

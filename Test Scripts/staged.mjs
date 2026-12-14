@@ -1,0 +1,99 @@
+import {join,resolve} from 'node:path';
+import {readFileSync,existsSync} from 'node:fs';
+import {spawn,execFileSync} from 'node:child_process';
+import {once} from 'node:events';
+import {setTimeout as sleep} from 'node:timers/promises';
+import assert from 'node:assert/strict';
+
+const work=resolve(import.meta.dirname,'../Dependencies/Distribution');
+const stage=process.argv[2]?resolve(process.argv[2]):readFileSync(join(work,'stage.txt'),'utf8');
+if (!stage.startsWith(work+'\\stage-')&&!stage.startsWith(import.meta.dirname+'\\package-')) throw Error('Use a test installation');
+const entry=join(stage,'App/Web/kg.mjs');
+const node=existsSync(join(stage,'App/node.exe'))?join(stage,'App/node.exe'):process.execPath;
+const dir=join(stage,'Libraries/personal');
+const start=performance.now();
+const service=spawn(node,['--optimize-for-size','--max-semi-space-size=4',entry,'serve'],{windowsHide:true,cwd:stage,env:{...process.env,CAGE_DESKTOP:'1',NODE_PATH:'',NODE_OPTIONS:''}});
+let url,text='',log='';
+const closed=once(service,'exit');
+service.stdout.on('data',buf=>{text+=buf;url=text.match(/CAGE_READY (.+)\n/)?.[1];});
+service.stderr.on('data',buf=>{log=(log+buf).slice(-4600)});
+try {
+    for(let i=0;i<700&&!url&&service.exitCode===null;i++)await sleep(50);
+    if(!url)throw Error('Startup failed '+service.exitCode+' '+log.slice(-2000));
+    console.log('Ready',Math.round(performance.now()-start)+' ms');
+    const {origin,hash}=new URL(url);
+    const session=await fetch(origin+'/session',{method:'POST',headers:{authorization:'Bearer '+hash.slice(8),origin,'content-type':'application/json'}});
+    assert(session.ok);
+    const headers={origin,cookie:session.headers.get('set-cookie').split(';')[0],'content-type':'application/json'};
+    let mapId='default';
+    async function api(name,args={}) {
+        const data=await (await fetch(origin+'/api',{method:'POST',headers,body:JSON.stringify({mapId,name,args})})).json();
+        if (data.error)throw Error(name+' '+data.error);
+        return data.result;
+    }
+    for(const file of ['/','/app.mjs','/katex.min.js','/markdown.js','/diff.mjs','/brand.ico','/settings/updates']) assert((await fetch(origin+file)).ok,file);
+    const maps=await api('maps');
+    mapId=maps.active;
+    if(maps.maps.length===1){
+        assert.equal((await api('graph')).total,0);
+        for(const id of ['base','child'])await api('create',{id,requestId:id,title:id,markdown:'Note '+id,kind:'Definition',field:'Math',secondaryFields:['Physics','Geometry']});
+        await api('link',{id:'edge',subject:'child',object:'base',predicate:'Uses',basis:'Test',requestId:'link'});
+        const data=await api('exportGraph');
+        const time=performance.now();
+        mapId=(await api('newMap',{name:'Round trip',data})).active;
+        console.log('New map',Math.round(performance.now()-time)+' ms');
+    }
+    assert.equal((await api('graph')).edges.length,1);
+    assert.equal((await api('read',{id:'child'})).markdown,'Note child');
+    assert.equal((await api('search',{field:'Physics',fieldScope:'secondary'})).items.length,2);
+    const cli=spawn(node,[entry,'--map',mapId,'read','base'],{windowsHide:true});
+    let output='';cli.stdout.on('data',chunk=>output+=chunk);await once(cli,'exit');
+    assert.equal(JSON.parse(output).title,'base');
+    const mcp=spawn(node,[entry,'--map',mapId,'mcp'],{windowsHide:true});
+    const messages=[['initialize',{protocolVersion:'2025-11-25'}],['tools/list'],['tools/call',{name:'workspace'}],
+        ['tools/call',{name:'create',arguments:{id:'proposed',requestId:'draft',title:'Proposed',markdown:'Pending',field:'Math',secondaryFields:['Space']}}]];
+    let lines='';
+    mcp.stdout.on('data',v=>lines+=v);
+    mcp.stdin.end(messages.map(([method,params],id)=>JSON.stringify({jsonrpc:'2.0',id,method,params})).join('\n')+'\n');
+    const [exit]=await once(mcp,'exit');
+    assert.equal(exit,0);
+    const [hello,mapping,bound,created]=lines.trim().split('\n').map(line=>JSON.parse(line).result);
+    assert.equal(hello.serverInfo.version,readFileSync(join(stage,'App/version.txt'),'utf8').trim());
+    assert.equal(mapping.tools.length,15);
+    assert.equal(JSON.parse(bound.content[0].text).matched,true);
+    assert.equal(JSON.parse(created.content[0].text).status,'pending');
+    assert.equal((await api('pending')).total,1);
+    const db=await fetch(origin+'/database',{method:'POST',headers:{...headers,'x-map-id':mapId,'content-type':'application/octet-stream'},
+        body:readFileSync(join(dir,'document.db'))});
+    const upload=await db.json();
+    assert.equal(upload.result?.nodes.length,2,upload.error);
+    console.log('Staged executable, closed SQLite map, CLI, 15 MCP tools, pending write and assets verified');
+    if(process.argv.includes('--cycle')){
+        const privateMiB=()=>Number(execFileSync('pwsh.exe',['-NoProfile','-NonInteractive','-Command',
+            '[math]::Round((Get-Process -Id '+service.pid+').PrivateMemorySize64/1MB,1)'],{windowsHide:true,encoding:'utf8'}));
+        const sample=await api('exportGraph');
+        const ids=['default',mapId];
+        const memory=[privateMiB()],times=[];
+        for(let i=0;i<6;i++){
+            mapId=(await api('newMap',{name:'Independent '+i,data:sample})).active;
+            ids.push(mapId);
+            assert.equal((await api('graph')).edges.length,1);
+            memory.push(privateMiB());
+        }
+        for(let i=0;i<16;i++) {
+            const t=performance.now();
+            mapId=(await api('switchMap',{id:ids[i%ids.length]})).active;
+            assert.equal((await api('graph')).nodes.length,2);
+            times.push(Math.round(performance.now()-t));
+            if(i%4===3)memory.push(privateMiB());
+        }
+        times.sort((a,b)=>a-b);
+        console.log('8 maps, 16 switches with graph read, min/median/max ms',times[0],(times[7]+times[8])/2,times.at(-1));
+        console.log('Server private MiB after maps 2..8 and switches 4,8,12,16',JSON.stringify(memory));
+    }
+} finally {
+    service.stdin.end();
+    const timer=setTimeout(()=>service.kill(),5000);
+    await closed;clearTimeout(timer);
+    if(url)assert(!existsSync(join(dir,'agent.json')));
+}

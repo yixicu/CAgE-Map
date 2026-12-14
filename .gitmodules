@@ -1,0 +1,3 @@
+[submodule "Trilium"]
+    path = Main program/Trilium
+    url = https://github.com/TriliumNext/Trilium.git

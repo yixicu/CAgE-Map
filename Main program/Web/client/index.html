@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f7f9f9">
+<title>CAgE Map</title>
+<link rel="icon" href="/brand.ico"><link rel="stylesheet" href="/katex.min.css"><link rel="stylesheet" href="/map.css">
+<script src="/markdown.js" defer></script><script src="/katex.min.js" defer></script>
+<script type="module" src="/app.mjs"></script>
+</head>
+<body>
+<div id="workspace">
+  <aside id="sidebar" aria-label="Library"></aside>
+  <div id="sideDivider" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" tabindex="0"></div>
+  <button id="shade" data-action="side" aria-label="Close sidebar"></button>
+  <main>
+    <header id="tabs"></header>
+    <div id="panes">
+      <section id="canvas" aria-label="Knowledge map">
+        <div id="network" tabindex="0" aria-label="Map"></div>
+        <div id="controls"></div>
+      </section>
+      <div id="divider" role="separator" aria-orientation="vertical" aria-label="Resize reader" tabindex="0"></div>
+      <section id="inspect" aria-label="Reader and explore"></section>
+    </div>
+  </main>
+</div>
+<div id="settings" hidden></div>
+<dialog id="dialog"></dialog>
+<div id="notice" role="status" hidden></div>
+<div id="peek" hidden></div>
+</body>
+</html>

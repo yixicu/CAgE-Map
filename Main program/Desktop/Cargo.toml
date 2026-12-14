@@ -1,0 +1,22 @@
+[package]
+name = "cage-map"
+version = "0.4.1"
+edition = "2021"
+publish = false
+
+[features]
+installed = []
+
+[dependencies]
+tao = { version = "=0.37.3", default-features = false, features = ["rwh_06"] }
+wry = { version = "=0.57.3", default-features = false }
+windows-sys = { version = "=0.61.2", features = [
+  "Win32_Foundation", "Win32_Security", "Win32_UI_WindowsAndMessaging",
+  "Win32_System_JobObjects", "Win32_System_Threading"
+] }
+
+[profile.release]
+strip = true
+opt-level = "s"
+codegen-units = 4
+panic = "abort"

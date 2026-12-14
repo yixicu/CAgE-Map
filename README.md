@@ -1,6 +1,6 @@
 # CAgE Map
 
-A local knowledge graph for mathematics and physics on Windows.
+A local knowledge graph for mathematics and physics on Windows, for personal useage.
 
 [Download for Windows x64](https://github.com/yixicu/CAgE-Map/releases/latest) · [Install](#install) · [Usage](#usage) · [AI instructions](#ai-instructions) · [Upgrade](#upgrade) · [References](#references)
 

@@ -1,5 +1,5 @@
 import {join,resolve} from 'node:path';
-import {readFileSync,existsSync} from 'node:fs';
+import {readFileSync,existsSync,mkdirSync} from 'node:fs';
 import {spawn,execFileSync} from 'node:child_process';
 import {once} from 'node:events';
 import {setTimeout as sleep} from 'node:timers/promises';
@@ -34,6 +34,10 @@ try {
     for(const file of ['/','/app.mjs','/katex.min.js','/markdown.js','/diff.mjs','/brand.ico','/settings/updates']) assert((await fetch(origin+file)).ok,file);
     const maps=await api('maps');
     mapId=maps.active;
+    if(process.argv.includes('--relocate')||process.argv.includes('--verify-storage')){
+        assert.equal(maps.maps.length,2);
+        assert.equal((await api('pending')).total,1,'Pending draft missing before MCP retry');
+    }
     if(maps.maps.length===1){
         assert.equal((await api('graph')).total,0);
         for(const id of ['base','child'])await api('create',{id,requestId:id,title:id,markdown:'Note '+id,kind:'Definition',field:'Math',secondaryFields:['Physics','Geometry']});
@@ -68,6 +72,31 @@ try {
     const upload=await db.json();
     assert.equal(upload.result?.nodes.length,2,upload.error);
     console.log('Staged executable, closed SQLite map, CLI, 15 MCP tools, pending write and assets verified');
+    if(process.argv.includes('--relocate')||process.argv.includes('--verify-storage')){
+        for(const file of ['/settings/maps','/storage.mjs','/artwork.mjs'])assert((await fetch(origin+file)).ok,file);
+        const parent=join(stage,'Map data');
+        const check=async()=>{
+            const state=await api('mapStorage');
+            assert.equal(state.active,mapId);
+            assert.equal(state.maps.find(m=>m.id===mapId).path,join(parent,mapId));
+            assert.equal((await api('pending')).total,1);
+            assert.equal((await api('graph')).edges.length,1);
+            assert.equal((await api('read',{id:'child'})).markdown,'Note child');
+        };
+        if(process.argv.includes('--relocate')){
+            mkdirSync(parent);
+            await api('moveMap',{id:mapId,parent});
+            assert(!existsSync(join(dir,'Maps',mapId)));
+            await check();
+            console.log('Installed map relocated with original IDs and pending agent proposal');
+        }else{
+            await check();
+            await api('moveMap',{id:mapId});
+            assert(!existsSync(join(parent,mapId)));
+            assert(existsSync(join(dir,'Maps',mapId,'document.db')));
+            console.log('Restart from custom storage and move back to default passed');
+        }
+    }
     if(process.argv.includes('--cycle')){
         const privateMiB=()=>Number(execFileSync('pwsh.exe',['-NoProfile','-NonInteractive','-Command',
             '[math]::Round((Get-Process -Id '+service.pid+').PrivateMemorySize64/1MB,1)'],{windowsHide:true,encoding:'utf8'}));

@@ -7,7 +7,7 @@ use std::{
 use tao::{
     event::{Event,WindowEvent}, event_loop::{ControlFlow,EventLoopBuilder},
     window::{Icon,WindowBuilder}, dpi::{LogicalSize,PhysicalSize},
-    platform::windows::{IconExtWindows, WindowBuilderExtWindows},
+    platform::windows::{IconExtWindows, WindowBuilderExtWindows, WindowExtWindows},
 };
 use windows_sys::Win32::{
     Foundation::{CloseHandle,GetLastError,ERROR_ALREADY_EXISTS,HANDLE},
@@ -88,7 +88,21 @@ impl Drop for Service {
         let _=self.child.wait();
     }
 }
-enum Signal { Ready(String),Stopped,Close(bool),Export(bool) }
+enum Signal { Ready(String),Stopped,Close(bool),Export(bool),Folder }
+fn map_folder(owner:isize)->Option<String> {
+    use windows::Win32::{Foundation::HWND,System::Com::{CoCreateInstance,CoTaskMemFree,CLSCTX_INPROC_SERVER},
+        UI::Shell::{FileOpenDialog,IFileOpenDialog,FOS_PICKFOLDERS,FOS_FORCEFILESYSTEM,FOS_PATHMUSTEXIST,
+            FOS_DONTADDTORECENT,FOS_NOCHANGEDIR,SIGDN_FILESYSPATH}};
+    unsafe {
+        let dialog:IFileOpenDialog=CoCreateInstance(&FileOpenDialog,None,CLSCTX_INPROC_SERVER).ok()?;
+        dialog.SetOptions(FOS_PICKFOLDERS|FOS_FORCEFILESYSTEM|FOS_PATHMUSTEXIST|FOS_DONTADDTORECENT|FOS_NOCHANGEDIR).ok()?;
+        dialog.Show(Some(HWND(owner as _))).ok()?;
+        let path=dialog.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let name=path.to_string().ok();
+        CoTaskMemFree(Some(path.0.cast()));
+        name
+    }
+}
 fn save_path(dir:&Path,path:&mut PathBuf)->bool {
     let Some(raw)=path.file_name().and_then(|n|n.to_str()) else {return false;};
     let name=raw.replace(['<','>',':','"','/','\\','|','?','*'],"_");
@@ -147,6 +161,7 @@ fn run()->Result<(),Box<dyn Error>> {
     let port=Arc::new(AtomicU16::new(0));
     let active=port.clone();
     let reported=events.create_proxy();
+    let choose=events.create_proxy();
     let mut context=WebContext::new(Some(profile));
     let view=WebViewBuilder::new_with_web_context(&mut context)
         .with_browser_extensions_enabled(false).with_devtools(false)
@@ -154,6 +169,7 @@ fn run()->Result<(),Box<dyn Error>> {
         .with_html(include_str!("../startup.html"))
         .with_initialization_script(if INSTALLED {concat!("window.cageDesktop=true;window.cageRelease='",env!("CARGO_PKG_VERSION"),"';")} else {"window.cageDesktop=true;"})
         .with_ipc_handler(move |msg|{
+            if msg.body()=="choose-map-folder" {let _=choose.send_event(Signal::Folder);}
             if INSTALLED&&msg.body()=="check-update"&&Command::new(&updates).spawn().is_err() {
                 alert("Could not start the update checker. Run Setup again to repair this installation.");
             }
@@ -184,6 +200,11 @@ fn run()->Result<(),Box<dyn Error>> {
             }
             Event::UserEvent(Signal::Export(ok))=>{
                 let _=view.evaluate_script(&format!("window.dispatchEvent(new CustomEvent('cage-export',{{detail:{ok}}}));"));
+            }
+            Event::UserEvent(Signal::Folder)=>{
+                let name=map_folder(window.hwnd() as isize).unwrap_or_default();
+                let js:String=name.encode_utf16().map(|v|format!("\\u{v:04x}")).collect();
+                let _=view.evaluate_script(&format!("window.dispatchEvent(new CustomEvent('cage-folder',{{detail:'{js}'}}))"));
             }
             Event::UserEvent(Signal::Stopped)=>{
                 alert("The library service stopped. Close any running web server for this library and try again. See service.log in the project runtime directory.");

@@ -3,18 +3,21 @@ import {L,config,defaults,updatePrefs} from './preferences.mjs';
 import {network} from './graph.mjs';
 import {cloud} from './cloud.mjs';
 import {shapes,shapeOf,glyph} from './space.mjs';
+import {storagePanel} from './storage.mjs';
+import {palettePicker,isPicture,readPicture} from './artwork.mjs';
 import {download} from './export.mjs';
 
 const root=document.querySelector('#settings');
 const demo=document.createElement('div');
 demo.className='settings-graph';
 demo.inert=true;
-let preview,sampleTypes=[];
+let preview,sampleTypes=[],selectedType='';
 function drawExample() {
     if (!demo.isConnected) return;
     preview??=network(demo,{});
     const titles=['Wave','Period','Fourier','Phase','Modes','Field','Energy','State','Spin'];
-    const nodes=titles.map((title,i)=>({id:String(i),title,facets:{field:[String(i%3)],kind:[sampleTypes[i%sampleTypes.length]||['Definition','Theorem','Model'][i%3]]}}));
+    const types=[selectedType,...sampleTypes.filter(t=>t!==selectedType)];
+    const nodes=titles.map((title,i)=>({id:String(i),title,facets:{field:[String(i%3)],kind:[types[i%types.length]||['Definition','Theorem','Model'][i%3]]}}));
     const edges=['01','02','03','04','05','12','32','46','56','67','68','78'].map(([a,b],i)=>({
         subject:a,object:b,id:String(i),predicate:['Uses','Defines','Implies'][i%3],verdict:'met'
     }));
@@ -30,6 +33,7 @@ function drawExample() {
 }
 const pages=()=>[
     ['appearance','sun',L('Appearance','外观')],['graph','graph',L('Graph','图谱')],
+    ['maps','library',L('Maps','图谱管理')],
     ['editor','book',L('Reading & editing','阅读与编辑')],['vocabulary','tag',L('Vocabulary','词表')],
     ...(window.cageRelease?[['updates','rotate',L('Updates','更新')]]:[])
 ];
@@ -61,7 +65,7 @@ function appearance() {
     return section(L('Interface','界面'),[
         choice('language',L('Language','语言'),[['en','English'],['zh','简体中文']]),
         choice('theme',L('Theme','主题'),[['light',L('Light','浅色')],['dark',L('Dark','深色')],['system',L('System','跟随系统')]]),
-        choice('accent',L('Accent','强调色'),[['violet',L('Iris','鸢尾')],['teal',L('Sea','海水')],['blue',L('Azure','天蓝')]])
+        palettePicker(L,config.accent)
     ])+section(L('Canvas','画布'),[
         choice('canvasTheme',L('Canvas theme','画布主题'),[['light',L('Light','浅色')],['dark',L('Dark','深色')],['auto',L('Match UI','跟随界面')]]),
         toggle('grid',L('Dotted grid','点阵网格')),toggle('regions',L('Field shading','领域底色')),
@@ -72,9 +76,20 @@ function appearance() {
 }
 function shapeSettings() {
     const labels=[L('Circle','圆形'),L('Square','方形'),L('Diamond','菱形'),L('Hexagon','六边形'),L('Triangle','三角形'),L('Octagon','八边形'),L('Pentagon','五边形')];
-    return section(L('Shapes by type','类型形状'),sampleTypes.map(type=>row(esc(type),
-        `<div class="choices glyphs" role="group" aria-label="${esc(type)}">${shapes.map((shape,i)=>
-            `<button data-type="${esc(type)}" data-mark="${shape}" title="${labels[i]}" aria-label="${labels[i]}" aria-pressed="${shapeOf(type,config.shapes)===shape}"><svg viewBox="-12 -12 24 24">${glyph(shape,8,'mark')}</svg></button>`).join('')}</div>`)));
+    const selected=selectedType;
+    const mark=Object.hasOwn(config.shapes,selected)?config.shapes[selected]:null;
+    const custom=isPicture(mark);
+    const type=esc(selected);
+    const picker=`<select id="shapeType" aria-label="${L('Node type','节点类型')}">${sampleTypes.map(t=>
+        `<option value="${esc(t)}" ${t===selected?'selected':''}>${esc(t)}</option>`).join('')}</select>`;
+    const marks=`<div class="choices glyphs" role="group" aria-label="${type}">${shapes.map((shape,i)=>
+        `<button data-type="${type}" data-mark="${shape}" title="${labels[i]}" aria-label="${labels[i]}" aria-pressed="${!custom&&shapeOf(selected,config.shapes)===shape}"><svg viewBox="-12 -12 24 24">${glyph(shape,8,'mark')}</svg></button>`).join('')}</div>`;
+    const buttons=`<div class="picture-tools">${custom?`<img src="${mark}" alt="${type}">`:''}
+        ${btn('import',L('Import icon','导入图标'),'importPicture','',custom?L('Replace','替换'):L('Import icon','导入图标'))}
+        ${custom?btn('close',L('Remove icon','移除图标'),'clearPicture'):''}</div>`;
+    return section(L('Shapes by type','类型形状'),[
+        row(L('Node type','节点类型'),picker),row(L('Shape','形状'),marks),row(L('Custom icon','自定义图标'),buttons)
+    ]);
 }
 function graph() {
     return section(L('Projection','投影'),[
@@ -109,7 +124,7 @@ function editor() {
     ])+`<article class="reader-sample">${L('A Fourier transform expresses a signal in terms of its frequencies.','傅里叶变换将信号分解到不同的频率分量上。')}</article>`;
 }
 
-export function settingsPage({api,guard,back,changed}) {
+export function settingsPage({api,guard,manage,back,changed}) {
     let page,terms,facet='field',search='',edit=null,seed=0;
     function vocabulary() {
         const categories=[['field',L('Fields','领域')],['kind',L('Types','类型')],['tags',L('Tags','标签')],['predicates',L('Links','关系')]];
@@ -150,19 +165,21 @@ export function settingsPage({api,guard,back,changed}) {
     }
     function paint() {
         sampleTypes=terms.kind.map(t=>t.value);
+        if(!sampleTypes.includes(selectedType))selectedType=sampleTypes[0]??'Note';
         const all=pages(),label=all.find(([id])=>page===id)[2];
         document.title=label+' · CAgE Map';
         root.innerHTML=`<aside><div class="brand"><img src="/brand.ico" alt="">CAgE <b>Map</b></div>
             <button class="back" data-action="settingsBack">${icon('left')}${L('Back to map','返回图谱')}</button>
             <nav>${all.map(([id,i,text])=>`<a href="/settings/${id}" data-page="${id}" ${page===id?'aria-current="page"':''}>${icon(i)}${text}</a>`).join('')}</nav></aside>
             <main><div class="settings-body"><header><div><small>${L('Settings','设置')}</small><h1>${label}</h1></div>
-            ${page==='vocabulary'||page==='updates'?'':btn('rotate',L('Reset section','恢复本页默认值'),'resetPrefs','',L('Reset','重置'))}</header>
-            <div class="settings-grid ${page==='vocabulary'?'lexicon':''}"><div>${({appearance,graph,editor,vocabulary,updates})[page]()}</div>
+            ${['vocabulary','updates','maps'].includes(page)?'':btn('rotate',L('Reset section','恢复本页默认值'),'resetPrefs','',L('Reset','重置'))}</header>
+            <div class="settings-grid ${page==='vocabulary'?'lexicon':''}"><div>${({appearance,graph,editor,vocabulary,updates,maps:()=>'<div id="mapStorage"></div>'})[page]()}</div>
             ${page==='vocabulary'?`<div class="constellation">
                 <div class="cloud-title"><span>${L('Usage by term','词条使用量')}</span>${btn('shuffle',L('Rearrange','重新排列'),'shuffle')}</div>
                 <div class="cloud"></div></div>`:''}
             ${['graph','appearance'].includes(page)?`<figure><div id="demo"></div><figcaption>${L('Live preview','实时预览')}</figcaption></figure>`:''}</div></div></main>`;
         if (page==='vocabulary') paintList();
+        if (page==='maps')storagePanel(root.querySelector('#mapStorage'),{api,manage,guard});
         if (root.querySelector('#demo')) { root.querySelector('#demo').append(demo);drawExample(); }
     }
     function pairTerm(e) {
@@ -174,6 +191,24 @@ export function settingsPage({api,guard,back,changed}) {
         mate?.classList.toggle('paired',e.type==='pointerover'||e.type==='focusin');
     }
     for (const type of ['pointerover','pointerout','focusin','focusout']) root.addEventListener(type,pairTerm);
+    function redrawShapes(focus){
+        const top=root.querySelector('main').scrollTop;
+        root.querySelector('#shapeType').closest('section').outerHTML=shapeSettings();
+        root.querySelector('main').scrollTop=top;
+        root.querySelector(focus)?.focus({preventScroll:true});
+        drawExample();
+    }
+    function setShape(type,mark) {
+        const next={...config.shapes,[type]:mark};
+        if(!mark||mark===shapeOf(type))delete next[type];
+        updatePrefs({shapes:next});
+        redrawShapes(isPicture(mark)||!mark?'[data-action=importPicture]':'[data-mark="'+mark+'"]');
+    }
+    root.addEventListener('change',e=>{
+        if(e.target.id!=='shapeType')return;
+        selectedType=e.target.value;
+        redrawShapes('#shapeType');
+    });
     root.addEventListener('input',e=>{
         const el=e.target;
         if (el.id==='termSearch') {edit=null;search=el.value;paintList();return;}
@@ -194,13 +229,17 @@ export function settingsPage({api,guard,back,changed}) {
         const name=el.closest('.v-row')?.dataset.name;
         if (action==='settingsBack') return back();
         if (action==='checkUpdate'&&window.cageRelease) return window.ipc.postMessage('check-update');
-        if (el.dataset.mark) {
-            const {type,mark}=el.dataset;
-            const next={...config.shapes,[type]:mark};
-            if (shapeOf(type)===mark) delete next[type];
-            updatePrefs({shapes:next});
-            for (const btn of el.parentElement.children) btn.setAttribute('aria-pressed',btn===el);
-            drawExample();return;
+        if(el.dataset.mark)return guard(()=>setShape(el.dataset.type,el.dataset.mark));
+        if(action==='clearPicture')return guard(()=>setShape(selectedType,null));
+        if(action==='importPicture'){
+            const file=document.createElement('input'),type=selectedType;
+            file.type='file';file.accept='.png,.webp,.jpg,.jpeg,.ico,.svg';
+            file.onchange=()=>guard(async()=>{
+                if(!file.files.length)return;
+                const picture=await readPicture(file.files[0],L);
+                if(el.isConnected&&selectedType===type)setShape(type,picture);
+            });
+            return file.click();
         }
         if (action==='shuffle') {seed++;paintList();return;}
         if (el.dataset.cloud) {
@@ -219,7 +258,7 @@ export function settingsPage({api,guard,back,changed}) {
                 const file=input.files[0];
                 if (!file) return;
                 const invalid=()=>{throw Error(L('Invalid settings file','无效的设置文件'));};
-                if (file.size>32768) invalid();
+                if (file.size>2500000) invalid();
                 let settings;
                 try {settings=JSON.parse(await file.text());} catch {invalid();}
                 if (settings?.format!=='CAgE.preferences/1'||!settings.config) invalid();
@@ -229,7 +268,7 @@ export function settingsPage({api,guard,back,changed}) {
                 for (const [k,v] of Object.entries(defaults)) {
                     const next=settings.config[k]??v;
                     if (k==='shapes'&&(typeof next!=='object'||!next||Array.isArray(next)||
-                        Object.entries(next).some(([type,m])=>!type||type.length>120||!shapes.includes(m)))) invalid();
+                        Object.entries(next).some(([type,m])=>!type||type.length>120||(!shapes.includes(m)&&!isPicture(m))))) invalid();
                     const fields=[...controls.querySelectorAll('[data-pref="'+k+'"]')];
                     if (typeof next!==typeof v||
                         (typeof v==='string'&&!fields.some(f=>f.dataset.value===next))||

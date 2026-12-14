@@ -24,7 +24,7 @@ button:disabled { opacity:.37; cursor:default }
 button:not(:disabled):hover,summary:hover { color:var(--ink); background:var(--hover) }
 button:focus-visible,summary:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible { outline:2px solid var(--brand); outline-offset:2px }
 button.primary { background:var(--solid); color:#fff; padding:8px 15px; font-size:13px; font-weight:600 }
-button.primary:not(:disabled):hover { background:#5940ad; color:white }
+button.primary:not(:disabled):hover { background:color-mix(in srgb,var(--solid) 85%,#161223); color:white }
 a { color:var(--brand); text-decoration:none }
 a:hover { text-decoration:underline; text-underline-offset:3px }
 svg.icon { flex-shrink:0; vertical-align:middle; pointer-events:none }
@@ -647,7 +647,8 @@ button.toggle[aria-checked=true]:not(:disabled):hover { background:var(--solid) 
 .draft-edge .evidence { flex:0 1 auto; max-width:42%; }
 .draft-edge [data-action=removeLink] { margin-left:auto }
 @media(max-width:760px) {
-    #settings nav { display:grid; grid-template-columns:repeat(4,1fr); gap:2px }
+    #settings nav { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:2px }
+    #settings nav:has([data-page=updates]) { grid-template-columns:repeat(6,minmax(0,1fr)) }
     #settings nav a { padding:7px 2px; font-size:11px; line-height:1.2; flex-direction:column; text-align:center; gap:5px; justify-content:center }
     .draft-edge .evidence { max-width:24%; min-width:44px }
     .draft-edge { gap:3px }
@@ -818,3 +819,82 @@ button.toggle[aria-checked=true]:not(:disabled):hover { background:var(--solid) 
 .trash-rows input,.trash-all input { accent-color:var(--brand); flex:none }
 .import-options [data-action=import-map] { color:var(--brand); font-weight:600 }
 .import-options [data-action=import-merge] { border-top:1px solid var(--rule); border-radius:0 0 7px 7px }
+
+/* The palette tints the workspace without changing the meaning of relation colors. */
+:root[data-paint] {
+    --brand:var(--art-ink); --solid:var(--art-solid); --wash:var(--art-light);
+    --paper:color-mix(in srgb,var(--art-light) 14%,white);
+    --side:color-mix(in srgb,var(--art-light) 42%,white);
+    --panel:color-mix(in srgb,var(--art-light) 65%,white);
+    --hover:color-mix(in srgb,var(--art-light) 90%,var(--art-hills));
+    --rule:color-mix(in srgb,var(--art-light) 80%,var(--art-sky));
+    --ink:color-mix(in srgb,var(--art-deep) 64%,#101521);
+    --copy:color-mix(in srgb,var(--art-deep) 60%,#393d46);
+    --muted:color-mix(in srgb,var(--art-deep) 34%,#626775);
+    --canvas:var(--art-deep);
+}
+:root.dark[data-paint] {
+    --paper:color-mix(in srgb,var(--art-deep) 35%,#11151c);
+    --side:color-mix(in srgb,var(--art-deep) 26%,#0c1219);
+    --panel:color-mix(in srgb,var(--art-deep) 48%,#1c222b);
+    --brand:color-mix(in srgb,var(--art-sky) 62%,white);
+    --wash:color-mix(in srgb,var(--art-ink) 44%,var(--paper));
+    --hover:color-mix(in srgb,var(--art-hills) 20%,var(--paper));
+    --rule:color-mix(in srgb,var(--art-sky) 18%,var(--paper));
+    --ink:var(--art-light); --copy:#dfe3ea; --muted:#bac0cc;
+    --canvas:color-mix(in srgb,var(--art-deep) 49%,#080f19);
+}
+:root.light-canvas[data-paint] { --canvas:color-mix(in srgb,var(--art-light) 54%,#fafafa) }
+.palette-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:9px; padding:14px 0 17px; border-top:1px solid var(--rule) }
+.palette-grid button { padding:3px; min-width:0; flex-direction:column; gap:5px; border:1px solid transparent; color:var(--copy); font-weight:500 }
+.palette-grid button svg { width:100%; height:38px; border-radius:6px }
+.palette-grid button span { font-size:12px; line-height:20px; max-width:100%; overflow:hidden; text-overflow:ellipsis }
+.palette-grid button[aria-pressed=true] { border-color:var(--brand); color:var(--brand); background:var(--wash); font-weight:650 }
+.palette-grid button[aria-pressed=true] span:before { content:"✓"; margin-right:4px }
+#shapeType { color:var(--ink); max-width:65%; min-width:130px; text-overflow:ellipsis; border:1px solid var(--rule); background:var(--panel); padding:7px 10px; border-radius:7px }
+.picture-tools,.storage-actions,.folder-line,.location-mode,.location-buttons,.storage-line,.storage-info>div,.storage-base { display:flex; align-items:center; gap:6px }
+.picture-tools img { width:28px; height:28px; object-fit:contain; margin-right:3px }
+.picture-tools button { color:var(--brand); font-size:13px }
+.node-picture,.field-badge { pointer-events:none }
+.illustrated .halo { fill:none }
+.illustrated .ring { stroke:#f3f6ff; stroke-width:1.6 }
+.light-canvas .illustrated .ring { stroke:#354158 }
+.field-badge circle { fill:#fafbff; stroke:#2c364b; stroke-width:1.1 }
+.point .field-badge text { font:700 10px var(--sans); text-anchor:middle; dominant-baseline:central; fill:#202a42; stroke:none }
+.illustrated.on-route .step { paint-order:stroke; stroke:white; stroke-width:3px }
+
+.location-mode,.storage-line { justify-content:space-between; gap:12px }
+.location-buttons { gap:2px; border-radius:8px; background:var(--panel); padding:3px }
+.location-buttons button { padding:5px 14px; color:var(--copy); min-height:28px }
+.location-buttons [aria-pressed=true] { background:var(--paper); color:var(--brand); box-shadow:0 1px 4px #14203f18; font-weight:600 }
+.folder-default { display:block; margin-top:5px; overflow-wrap:anywhere; color:var(--muted); font-size:12px }
+.location-picker:has([data-home=custom][aria-pressed=true]) .folder-default { display:none }
+.folder-line { margin-top:10px }
+.folder-line input { min-width:0; flex:1 }
+.folder-line button { background:var(--wash); color:var(--brand); min-height:36px; min-width:36px }
+.map-list h2 small { margin-left:10px; color:var(--muted); font-size:13px; font-weight:400 }
+.stored-map { padding:15px 0; border-top:1px solid var(--rule) }
+.storage-info { min-width:0; flex:1 }
+.storage-info strong { font-weight:580; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.storage-info b { color:var(--brand); background:var(--wash); padding:1px 7px; font-weight:550; font-size:12px; border-radius:10px; white-space:nowrap }
+.storage-info b.offline { color:var(--warm); background:var(--peach) }
+.storage-info small,.storage-base small { display:block; color:var(--muted); font:12px/1.45 var(--sans); margin-top:4px; overflow-wrap:anywhere; user-select:text }
+.storage-actions { gap:3px }
+.storage-actions [data-op=eraseMap]:hover,.storage-actions [data-op=removeMap]:hover { color:#bb4051; background:#f04b5510 }
+.storage-edit.form { padding:14px 16px; background:var(--panel); border-radius:11px; margin-top:12px }
+.storage-edit .location-buttons { background:var(--hover) }
+.storage-edit .storage-actions { justify-content:flex-end; gap:8px }
+.storage-edit .storage-actions button { padding:6px 14px }
+.storage-edit .erase { --solid:#ae334a; background:var(--solid); color:white }
+.storage-base { margin:-3px 8px 24px; gap:10px; font-size:13px; color:var(--copy); align-items:flex-start }
+.storage-base svg { flex:none; margin-top:2px }
+@media(max-width:780px) {
+    .palette-grid { grid-template-columns:repeat(2,minmax(0,1fr)) }
+    .storage-line { align-items:flex-start; gap:5px; flex-wrap:wrap }
+    .storage-info { flex-basis:156px }
+}
+@media(max-width:430px) {
+    #settings nav:has([data-page=updates]) { grid-template-columns:repeat(3,minmax(0,1fr)) }
+    .storage-edit.form { padding:10px }
+    .storage-edit .storage-actions button { padding:6px 9px }
+}

@@ -1,4 +1,5 @@
 import {esc,kind,secondary} from './icons.mjs';
+import {isPicture} from './artwork.mjs';
 import {L,config} from './preferences.mjs';
 import {glyph,shapeOf,geodesic,neutral,turn,compose,rotate,face,tween,inverse,project,unproject} from './space.mjs';
 import {addRelief} from './relief.mjs';
@@ -321,9 +322,21 @@ export function network(root,actions) {
             const count=model.relief?.levels.length||0;
             if (cam.layers!==count) {cam.layers=count;cam.pitch=count>1?1.18:.98;}
         }
+        const pictures=new Map(),symbols=[];
+        function pictureFor(type){
+            if(!pictures.has(type)){
+                const source=Object.hasOwn(config.shapes,type)&&config.shapes[type];
+                const id=isPicture(source)?'pic-'+(root.id||'demo')+'-'+symbols.length:'';
+                if(id)symbols.push(`<symbol id="${id}" viewBox="0 0 96 96"><image width="96" height="96" href="${source}"/></symbol>`);
+                pictures.set(type,id);
+            }
+            return pictures.get(type);
+        }
         for (const n of nodes) {
+            n.picture=!n.group&&pictureFor(kind(n));
             const importance=config.importance?Math.min(1,Math.log2(1+n.neighbours.size+(n.group?.members.length??0))/4):.45;
-            n.r=(active(n)?16:(n.group?10:7)+7*importance)*config.nodeSize/100*(w<480?.84:1);
+            const radius=n.picture?(active(n)?19:13+4*importance):(active(n)?16:(n.group?10:7)+7*importance);
+            n.r=radius*config.nodeSize/100*(w<480?.84:1);
             n.font=clamp(config.labelSize+(active(n)?2:3*importance-1)-(w<480?1:0),10,22);
             n.shape=n.group?'hexagon':shapeOf(kind(n),config.shapes);
         }
@@ -339,23 +352,28 @@ export function network(root,actions) {
             const r=n.r;
             const extras=n.group?[]:secondary(n);
             // Stack to the upper left, clear of the caption and upper-right action handle.
-            const layers=extras.slice(0,6);
+            const picture=n.picture;
+            const layers=picture?[]:extras.slice(0,6);
             const step=Math.min(Math.max(3.5,r*.36),r*1.18/layers.length);
             const stack=layers.reverse().map((f,j)=>{
                 const z=layers.length-j;
                 return `<g class="field-layer" transform="translate(${-step*z} ${-step*z})"
                     fill="${tint({facets:{field:[f]}})}" opacity="${Math.max(.78,1-.04*z)}">${glyph(n.shape,r,'layer-face')}</g>`;
             }).join('');
+            const mark=picture?`<use class="node-picture" href="#${picture}" x="${-r}" y="${-r}" width="${2*r}" height="${2*r}"/>`:stack+glyph(n.shape,r,'dot');
+            const count=extras.length;
+            const badge=picture&&count?`<g class="field-badge" transform="translate(${r+2} ${Math.max(3,Math.min(.78*r,r-3))})">
+                <circle r="${count>9?8:6.8}"/><text y="0.5">${count}</text></g>`:'';
             const label=short(n.title,n.group?13:w<480?7:10);
             n.labelWidth=Math.max(28,Array.from(label).reduce((v,c)=>v+(c.charCodeAt(0)>255?1:.62)*n.font,0));
-            return `<g role="button" tabindex="0" aria-label="${esc(n.title)}" data-shape="${n.shape}" data-level="${n.upper||0}" class="point ${n.upper?'raised':''} ${n.onPath?'on-route':''} ${active(n)?'chosen':''} ${n.level>1?'far':''}" data-node="${i}" data-key="${esc(n.id)}" style="--tone:${n.color};--label:${n.font}px">
+            return `<g role="button" tabindex="0" aria-label="${esc(n.title)}" data-shape="${picture?'icon':n.shape}" data-level="${n.upper||0}" class="point ${picture?'illustrated':''} ${n.upper?'raised':''} ${n.onPath?'on-route':''} ${active(n)?'chosen':''} ${n.level>1?'far':''}" data-node="${i}" data-key="${esc(n.id)}" style="--tone:${n.color};--label:${n.font}px">
               <title>${esc(n.title)}${n.group?' · '+n.group.members.length+L(' members',' 个成员'):extras.length?' · '+esc([n.facets.field[0],...extras].join(' · ')):''}</title>
               <circle r="${Math.max(19,r+6)}" class="target"/>
-              ${glyph(n.shape,r+10,'halo')}${glyph(n.shape,r+4,'ring')}${stack}${glyph(n.shape,r,'dot')}
+              ${glyph(picture?'circle':n.shape,r+10,'halo')}${glyph(picture?'circle':n.shape,r+4,'ring')}${mark}
               ${n.onPath?`<text y="4" class="number step">${settings.route.ids.indexOf(n.id)}</text>`:
-                n.group?`<text y="4" class="number">${n.group.members.length}</text>`:active(n)?'<circle r="5" fill="#fff"/>':''}
+                n.group?`<text y="4" class="number">${n.group.members.length}</text>`:active(n)&&!picture?'<circle r="5" fill="#fff"/>':''}
               ${active(n)?`<rect class="label-bg" rx="7" width="${n.labelWidth+18}" height="${n.font+10}" x="${-n.labelWidth/2-9}" y="${r+2}"/>`:''}
-              <text class="caption" y="${r+n.font+5}">${esc(label)}</text>
+              ${badge}<text class="caption" y="${r+n.font+5}">${esc(label)}</text>
               ${n.group?'':`<g class="grip" transform="translate(${r+8} ${-r})" data-grip="actions">
                 <title>${L('Node actions','节点操作')}</title>
                 <circle r="10"/><path d="M-4 0h.1 M0 0h.1 M4 0h.1" stroke-width="2.4"/>
@@ -363,7 +381,7 @@ export function network(root,actions) {
         }).join('');
         const axes=model.cross&&mode==='plane'?`<text x="${.22*w}" y="18">${L('From','出发')} · L${data.round}</text><text x="${.78*w}" y="18">${L('To','目标')} · L${data.destinationRound}</text>`:'';
         root.innerHTML=`<svg viewBox="0 0 ${w} ${h}" class="board ${mode}" aria-label="${L('Knowledge graph','知识节点和有向关系')}">
-           <g class="world ${settings.route?'routing':settings.selected?'selected':''}"><g class="regions"><g class="guides"></g><g class="tints"></g><g class="axes">${axes}</g><g class="stems"></g></g><g class="back-points"></g>${paths}<g class="front-points">${points}</g></g></svg>
+           ${symbols.length?'<defs>'+symbols.join('')+'</defs>':''}<g class="world ${settings.route?'routing':settings.selected?'selected':''}"><g class="regions"><g class="guides"></g><g class="tints"></g><g class="axes">${axes}</g><g class="stems"></g></g><g class="back-points"></g>${paths}<g class="front-points">${points}</g></g></svg>
            <button class="minimap" aria-label="${L('Map navigator','图谱导航')}" title="${L('Click to navigate','点击定位')}" hidden><svg viewBox="0 0 ${w} ${h}">${nodes.map(n=>`<circle r="${active(n)?15:8}" fill="${n.color}"/>`).join('')}<rect/></svg></button>
            ${model.relief?.limited?'<small class="limited">'+L('Selected flows','部分聚合连线')+'</small>':truncated||data.local?'<small class="limited">'+(truncated?L('Showing 160 nodes','邻近 160 个节点'):L('Local · '+data.nodes.length+' nodes','局部观察 · '+data.nodes.length+' 个节点'))+'</small>':''}`;
         world=root.querySelector('.world');regions=root.querySelector('.regions');

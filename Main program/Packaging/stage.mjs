@@ -20,7 +20,7 @@ copy(join(root,'Dependencies/Desktop/CAgE Map.exe'),'../CAgE Map.exe');
 copy(join(root,'M42-knowledge-graph.ico'),'M42-knowledge-graph.ico');
 copy(join(work,'version.txt'),'version.txt');
 copy(join(here,'runtime.mjs'),'Web/runtime.mjs');
-for(const name of ['server.mjs','kg.mjs','catalog.mjs','map-worker.mjs','maps.mjs'])
+for(const name of ['server.mjs','kg.mjs','catalog.mjs','map-worker.mjs','maps.mjs','map-storage.mjs'])
     copy(join(src,name),'Web/'+name);
 for(const name of readdirSync(join(src,'client'))) if(/^(?:[\w-]+\.mjs|map\.css|index\.html)$/.test(name))
     copy(join(src,'client',name),'Web/client/'+name);

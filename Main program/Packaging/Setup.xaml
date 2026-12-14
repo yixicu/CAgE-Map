@@ -73,7 +73,7 @@
                 <Button DockPanel.Dock="Right" x:Name="Browse" Content="Browse…" Margin="10,0,0,0"/>
                 <TextBox x:Name="Folder" AutomationProperties.Name="Install location"/>
               </DockPanel>
-              <TextBlock Style="{StaticResource Hint}" Margin="0,10,0,0" Text="Maps stay in the Libraries folder here, separate from the program."/>
+              <TextBlock Style="{StaticResource Hint}" Margin="0,10,0,0" Text="Maps default to Libraries. Choose other folders in Settings → Maps."/>
             </StackPanel>
           </Border>
           <Border Style="{StaticResource Card}">

@@ -93,10 +93,11 @@ internal class InstallerTest {
                     Reject(()=>Apply());
                     Assert(File.ReadAllText(unknown)=="abc","unknown file");
                     File.Delete(unknown);
+                    var from=File.ReadAllText(version).Trim();
                     File.WriteAllText(version,"99.1.0");
                     Reject(()=>Apply());
                     Assert(File.ReadAllText(version)=="99.1.0","downgrade");
-                    File.WriteAllText(version,"0.3.0");
+                    File.WriteAllText(version,from);
                     File.WriteAllText(Path.Combine(app,"Web","client","map.css"),"stale");
                     Apply(args[3],true);
                     Assert(!File.Exists(bundled)&&File.ReadAllText(external)==args[3]&&File.ReadAllText(version).Trim()==release,"updated");
@@ -106,7 +107,7 @@ internal class InstallerTest {
                     Directory.CreateDirectory(Path.Combine(failing,"App"));
                     Reject(()=>Call("Swap",target,failing,true,false));
                     Assert(File.Exists(program)&&Call("Existing",target).ToString()==release,"program rollback");
-                    Console.WriteLine("Upgrade from simulated 0.3.0, external runtime, rollback and refusal checks passed");
+                    Console.WriteLine("Upgrade from "+from+" to "+release+", external runtime, rollback and refusal checks passed");
                 }else if(args[2]=="remove"){
                     Apply(null,false,true);
                     Assert(!File.Exists(program)&&!Directory.Exists(app),"removal");

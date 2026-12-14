@@ -85,17 +85,23 @@ try{
     $updates.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
     Invoke-TestButton 'Check for updates'
     for($i=0;$i -lt 80;$i++){
-        $checker=Get-Process -Name 'Update' -ErrorAction SilentlyContinue|Where-Object {$_.Path -eq "$library\App\Update.exe" -and $_.MainWindowHandle -ne 0}|Select-Object -First 1
-        if($checker){break}
+        $checker=Get-Process -Name 'Update' -ErrorAction SilentlyContinue|Where-Object {
+            $_.Path -eq "$library\App\Update.exe" -and $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -like 'CAgE Map*Updates'
+        }|Select-Object -First 1
+        if($checker){
+            $tree=[Windows.Automation.AutomationElement]::FromHandle($checker.MainWindowHandle)
+            if($tree.FindFirst([Windows.Automation.TreeScope]::Children,[Windows.Automation.Condition]::TrueCondition)){break}
+            $checker=$null
+        }
         Start-Sleep -Milliseconds 120
     }
     if(!$checker){throw 'Missing installed update window'}
-    $tree=[Windows.Automation.AutomationElement]::FromHandle($checker.MainWindowHandle)
     $secret=Find-TestElement 'GitHub token' 'Edit'
     if(!$secret.Current.IsPassword){throw 'Token input must be masked'}
     [void](Find-TestElement 'Open on GitHub')
+    if(!(Find-TestElement 'Check for updates').Current.IsEnabled){throw 'Public update check requires a token'}
     if(!$checker.CloseMainWindow() -or !$checker.WaitForExit(6000)){throw 'Update window did not exit'}
-    Write-Output 'Installed app launched. Created record. Private update prompt verified without entering credentials or requesting a download.'
+    Write-Output 'Installed app and saved note verified. Update check enabled with a blank token. Credential input masked.'
     $setup=Start-TestSetup -Upgrade
     $tree=[Windows.Automation.AutomationElement]::FromHandle($setup.MainWindowHandle)
     Invoke-TestButton 'Update and reopen'

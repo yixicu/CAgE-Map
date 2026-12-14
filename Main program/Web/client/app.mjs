@@ -12,6 +12,7 @@ import {potentialLinks} from './signals.mjs';
 import {relationColor} from './layout.mjs';
 import {representatives} from './relief.mjs';
 import {glyph,shapeOf} from './space.mjs';
+import {isPicture} from './artwork.mjs';
 
 const $=q=>document.querySelector(q);
 const workspace=$('#workspace'),dialog=$('#dialog'),sidebar=$('#sidebar'),inspect=$('#inspect');
@@ -30,7 +31,15 @@ function localize() {
         'Map busy':L('Wait for the current request and switch again.','请等待本次处理完成后再切换。'),
         'Active map changed':L('Another window switched maps. Reload and check the map name.','其他窗口已经切图。请重新加载并确认图谱名称。'),
         'Invalid map name':L('Enter a map name of 1–64 characters.','请填写 1 到 64 个字符的图名。'),
-        'Map name already exists':L('A map already has this name.','已有同名图谱。'),
+        'Map name already exists':L('This name is in use. Check the library and removed maps.','同名图谱已存在，请检查图库及已移除图谱。'),
+        'The map folder is unavailable':L('Map offline. Reconnect the drive and try again.','图谱位置不可用，请重新连接存储设备后重试。'),
+        'Choose an existing local folder':L('Choose an existing local folder.','请选择已有的本地文件夹。'),
+        'Choose a folder without links':L('Choose a folder without links or junctions.','请选择不含符号链接或目录联接的文件夹。'),
+        'Choose a folder outside another map':L('Choose a folder outside other maps.','请选择其他图谱以外的文件夹。'),
+        'Choose a folder outside the application and library':L('Choose a folder outside the app and library.','请选择程序和图库以外的文件夹。'),
+        'Destination already exists':L('A folder with this ID already exists. Choose another location.','目标位置已有同名文件夹，请选择其他位置。'),
+        'Cannot create a map folder here':L('Cannot create the map folder. Check write permissions.','无法创建图谱文件夹，请检查写入权限。'),
+        'Enter the exact map name':L('Type the exact map name to confirm deletion.','请输入完整的图谱名称以确认删除。'),
         'Term already exists':L('Name already in use','名称已在使用'),
         'Term in use':L('This term is still in use','该词条仍在使用'),
         'Resolve pending proposals first':L('Review pending changes for this term first','请先审核涉及此词条的提案'),
@@ -1002,11 +1011,16 @@ function legend() {
         <circle cx="18" cy="8" r="6" stroke="currentColor" stroke-width="1.8" stroke-dasharray="3 2" fill="none"/></svg>${L('Nearby group','相近单元')}</span>`);
     if (stacked) guides.push(key(L('Membership','成员归属'),'1 4'));
     if (macro||stacked) guides.push(key(L('Mixed links','混合联系'),'','#948acd'),key(L('Distributed · mixed','分散支持 · 混合'),'','#48b7a8'));
+    const symbol=type=>{
+        const picture=Object.hasOwn(config.shapes,type)&&config.shapes[type];
+        return isPicture(picture)?`<img src="${picture}" width="22" height="22" alt="">`:
+            `<svg viewBox="-12 -12 24 24">${glyph(shapeOf(type,config.shapes),7,'mark')}</svg>`;
+    };
     modal(L("Link legend",'连线图例'),`<div class="body legend">
         <div class="key-grid">${counts().map(([p,n])=>`<button data-action="toggleType" data-q="${esc(p)}" aria-pressed="${!prefs.hidden.includes(p)}" ${macro?'disabled':''}>
             ${lineKey(p)}<span>${esc(p)}</span><small>${n}</small>${macro?'':icon('check',15)}</button>`).join('')||no(L("No links",'没有连线'))}</div>
         <div class="line-guide">${guides.join('')}</div>
-        <div class="shape-key">${[...new Set(graph.nodes.map(kind))].map(k=>`<span><svg viewBox="-12 -12 24 24">${glyph(shapeOf(k,config.shapes),7,'mark')}</svg>${esc(k)}</span>`).join('')}</div>
+        <div class="shape-key">${[...new Set(graph.nodes.map(kind))].map(k=>`<span>${symbol(k)}${esc(k)}</span>`).join('')}</div>
     </div>`);
 }
 function statistics() {
@@ -1067,7 +1081,7 @@ async function commit(action,args,opened) {
         notify(action==='trash'?L('Moved to Trash','已移入垃圾桶'):L('Saved','已保存'));
     } finally {saveBusy=false;}
 }
-const transfer=transfers({api,guard,modal,dialog,footer,input,editor,changeMap,current:()=>catalog.active,
+const transfer=transfers({api,guard,modal,dialog,footer,input,editor,changeMap,base:()=>catalog.base,current:()=>catalog.active,
     fields:fieldOptions,merge:data=>commit('importGraph',{data,requestId:uuid()})});
 const tree=outline({sidebar,api,guard,modal,dialog,footer,input,editor,commit,visit,quiet,paintSide,
     fields:fieldOptions,order:orderedFields,locate(id){
@@ -1477,7 +1491,28 @@ document.addEventListener('pointerover',e=>{
 });
 let oldConfig;
 const settingsRoot=$('#settings');
-const settings=settingsPage({api,guard,back:backToMap,changed(facet,previous,value){
+async function manageMap(action,args){
+    if(saveBusy)return;
+    saveBusy=true;
+    settingsRoot.inert=true;
+    notify(action==='moveMap'?L('Moving and verifying map…','正在迁移并校验图谱…'):L('Updating library…','正在更新图库…'),90000);
+    try{
+        const data=await api(action,args);
+        if(data.active!==catalog.active){
+            history.replaceState(null,'','/settings/maps');
+            location.reload();
+            return;
+        }
+        catalog={active:data.active,base:data.base,maps:data.maps.map(({id,name})=>({id,name}))};
+        if(data.retained)notify(L('Some files remain at ','部分文件仍保留于 ')+data.retained,12000);
+        else notify(action==='moveMap'?L('Map location saved','图谱位置已保存'):L('Library updated','图库已更新'));
+        return data;
+    }finally{
+        settingsRoot.inert=false;
+        saveBusy=false;
+    }
+}
+const settings=settingsPage({api,guard,manage:manageMap,back:backToMap,changed(facet,previous,value){
     if (!previous||!value) return;
     const key={field:'category',kind:'kind',tags:'tag'}[facet];
     const rename=p=>{ if (p?.[key]===previous) p[key]=value; };
@@ -1502,6 +1537,7 @@ async function showSettings() {
     catch(e) {workspace.hidden=false;throw e;}
 }
 function backToMap() {
+    if(saveBusy)return;
     if (history.state?.fromMap) return history.back();
     history.replaceState(null,'','/');
     return guard(returnToMap);

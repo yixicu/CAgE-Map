@@ -51,8 +51,8 @@ function asset(path) {
     if (path==='/brand.ico') return join(installed?join(root,'App'):root,'M42-knowledge-graph.ico');
     if (path==='/markdown.js') return join(modules,'markdown-it/dist/markdown-it.min.js');
     if (/^\/(?:katex\.min\.(?:css|js)|fonts\/KaTeX_[\w-]+\.woff2?)$/.test(path)) return join(modules,'katex/dist',path.slice(1));
-    if (path==='/'||/^\/settings(?:\/(?:appearance|graph|editor|vocabulary|updates))?$/.test(path)) return join(import.meta.dirname,'client/index.html');
-    if (/^\/(?:app\.mjs|outline\.mjs|transfer\.mjs|review\.mjs|settings\.mjs|choices\.mjs|preferences\.mjs|export\.mjs|graph\.mjs|space\.mjs|cloud\.mjs|signals\.mjs|layout\.mjs|relief\.mjs|context\.mjs|render\.mjs|icons\.mjs|map\.css)$/.test(path))
+    if (path==='/'||/^\/settings(?:\/(?:appearance|graph|editor|vocabulary|maps|updates))?$/.test(path)) return join(import.meta.dirname,'client/index.html');
+    if (/^\/(?:app\.mjs|outline\.mjs|transfer\.mjs|storage\.mjs|artwork\.mjs|review\.mjs|settings\.mjs|choices\.mjs|preferences\.mjs|export\.mjs|graph\.mjs|space\.mjs|cloud\.mjs|signals\.mjs|layout\.mjs|relief\.mjs|context\.mjs|render\.mjs|icons\.mjs|map\.css)$/.test(path))
         return join(import.meta.dirname,'client',path.slice(1));
 }
 async function handle(req,res) {
@@ -64,7 +64,7 @@ async function handle(req,res) {
     res.setHeader('Referrer-Policy','no-referrer');
     res.setHeader('X-Content-Type-Options','nosniff');
     res.setHeader('Cross-Origin-Resource-Policy','same-origin');
-    res.setHeader('Content-Security-Policy',"default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self'; img-src 'self' blob:");
+    res.setHeader('Content-Security-Policy',"default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self'; img-src 'self' blob: data:");
     if (req.headers.host!==host || (req.headers.origin && req.headers.origin!==url)) return reply(403,{error:'Origin denied'});
     if (!dispatch) return reply(503,{error:'Starting'});
     const path=req.url;

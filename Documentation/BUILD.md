@@ -31,6 +31,8 @@ pwsh -NoProfile -File '.\Main program\Packaging\Build.ps1' -Local
 
 ## 发行验证
 
+本地新包可以先做一次跨版本测试。将上一个已签名版本的安装包、校验文件和清单放在 `Installer`，完成上面的 `-Local` 构建后运行 `pwsh -NoProfile -File '.\Test Scripts\installer.ps1' -LocalUpgrade`。测试会在独立临时目录安装旧版、建立两张图并写入待审提案，随后升级到本地新包，复查数据，验证自定义存储位置、重启、迁回默认目录和卸载保留数据。
+
 发布前退出实装版。以下测试针对 `Installer` 中同一版本的发行 EXE、SHA-256 文件和已签名清单，使用单独的临时图库。测试包含签名异常、错误版本、下载长度、重定向凭据隔离、文件替换回退、SQLite、CLI、MCP、保留数据、升级后的重启和真实窗口操作。
 
 ```powershell

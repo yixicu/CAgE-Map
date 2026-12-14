@@ -1,3 +1,4 @@
+import {locationPicker,bindLocation} from './storage.mjs';
 import {L} from './preferences.mjs';
 import {icon,btn,esc} from './icons.mjs';
 
@@ -8,7 +9,7 @@ const counts=data=>{
     return `<div class="package-counts">${Object.keys(names).map(k=>`<div><b>${data[k]?.length??data[k]??0}</b><span>${names[k]}</span></div>`).join('')}</div>`;
 };
 
-export function transfers({api,guard,modal,dialog,footer,input,editor,changeMap,merge,current,fields}) {
+export function transfers({api,guard,modal,dialog,footer,input,editor,changeMap,base,merge,current,fields}) {
     function submit(action,run) {
         const button=dialog.querySelector('[data-action="'+action+'"]');
         if (!button) return;
@@ -28,9 +29,11 @@ export function transfers({api,guard,modal,dialog,footer,input,editor,changeMap,
         const title=data?L('Import as new map','导入为新图谱'):L('New map','新建图谱');
         modal(title,`<form class="form">
            ${input(L('Map name','图谱名称'),'mapName',name.slice(0,64),'maxlength="64" required autofocus')}
+           ${locationPicker(false,'',base())}
            ${data?counts(data)+`<small>${L('Only import trusted, approved content.','仅导入可信、已核准的内容。')}</small>`:''}
            ${footer('createMap',data?L('Import & open','导入并打开'):L('Create & open','创建并打开'))}</form>`);
-        submit('createMap',form=>changeMap('newMap',{name:form.elements.mapName.value,data}));
+        const folder=bindLocation(dialog);
+        submit('createMap',form=>changeMap('newMap',{name:form.elements.mapName.value,data,parent:folder()}));
     }
     async function packageFile(source,combine) {
         let data;

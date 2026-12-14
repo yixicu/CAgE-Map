@@ -1,6 +1,6 @@
 # CAgE Map · CLI 和 MCP
 
-保持安装版桌面窗口开启。左栏切换到目标图，从 `Copy map ID` 复制 ID。初始图为 `default`。先检查 `workspace` 的 `name`、`id`、`library` 和 `matched: true`。切图后原连接不会跟随，请核对新目标并重连。
+保持安装版桌面窗口开启。左栏切换到目标图，从 `Copy map ID` 复制 ID。初始图为 `default`。先检查 `workspace` 的 `name`、`id`、`library` 和 `matched: true`。重命名和整图迁移保留原 ID。移除当前图或切图后，原连接不会跟随，请核对新目标并重连。存储位置与删除操作由人工在 `Settings → Maps` 管理。
 
 ## 命令行与 MCP stdio
 

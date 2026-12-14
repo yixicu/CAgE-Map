@@ -1,3 +1,4 @@
+import {paintPalette} from './artwork.mjs';
 const key='cage-preferences-1';
 export const defaults={
     language:'en',theme:'light',accent:'violet',canvasTheme:'dark',labelFace:'humanist',readerFace:'serif',readerSize:16,editorSize:14,
@@ -20,6 +21,7 @@ const media=matchMedia('(prefers-color-scheme:dark)');
 function apply() {
     const root=document.documentElement;
     root.dataset.accent=config.accent;
+    paintPalette(root,config.accent);
     root.lang=L('en','zh-CN');
     root.classList.toggle('dark',config.theme==='dark'||config.theme==='system'&&media.matches);
     root.classList.toggle('light-canvas',config.canvasTheme==='light'||config.canvasTheme==='auto'&&!root.classList.contains('dark'));
@@ -33,8 +35,11 @@ function apply() {
     })) root.style.setProperty('--'+name,value);
 }
 export function updatePrefs(change) {
+    const next=JSON.stringify({...config,...change});
+    if(next.length>2000000)throw Error(L('Icon storage full. Remove an icon before adding another.','图标存储已满，请先移除部分图标。'));
+    try{localStorage.setItem(key,next);}
+    catch{throw Error(L('Not enough space to save preferences.','保存偏好的空间不足。'));}
     Object.assign(config,change);
-    localStorage.setItem(key,JSON.stringify(config));
     apply();
 }
 apply();

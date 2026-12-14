@@ -12,7 +12,7 @@ function snapshot(board,w,h) {
     const copy=board.cloneNode(true);
     const elements=copy.querySelectorAll('*');
     const keys=['opacity','visibility','fill','stroke','stroke-width','stroke-dasharray',
-        'stroke-linecap','stroke-linejoin','font-family','font-size','font-weight','text-anchor','paint-order'];
+        'stroke-linecap','stroke-linejoin','font-family','font-size','font-weight','text-anchor','dominant-baseline','paint-order'];
     board.querySelectorAll('*').forEach((source,i)=>{
         const node=elements[i];
         node.removeAttribute('tabindex');

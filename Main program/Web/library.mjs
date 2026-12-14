@@ -17,7 +17,7 @@ const db=getSql;
 const all=(query,args=[])=>db().getRows(query,args);
 const one=(query,args=[])=>db().getRowOrNull(query,args);
 const scope=()=>new Set(['root',...all('SELECT noteId FROM kg_nodes').map(n=>n.noteId)]);
-const summary=`SELECT n.id,n.title,n.version,n.status,b.origin,b.createdAt,n.revisionId,
+const summary=`SELECT n.id,n.title,n.version,n.status,n.batch,b.origin,b.createdAt,n.revisionId,
     COALESCE((SELECT a.origin FROM kg_edits e JOIN kg_batches a ON a.batch=e.batch
         WHERE e.node=n.id AND e.revisionId=n.revisionId),b.origin) AS revisionOrigin,
     (SELECT json_group_array(json_array(facet,value)) FROM kg_facets WHERE node=n.id) AS facets
@@ -278,20 +278,29 @@ function graph(args,web=false,discover=false) {
     return {rounds,round,destinationRound,lens,total,local,...extras,observed:nodes.length,groups:outline.groups.filter(g=>related.has(g.id)),
         flows,truncated:flows.length<links.length,suggestions};
 }
-function proposals(owner,{offset,limit}) {
+const pendingLinks=`FROM kg_assertions a
+    JOIN (${currentNodes}) s ON a.subject=s.id JOIN (${currentNodes}) t ON a.object=t.id
+    JOIN kg_batches b ON b.batch=a.batch
+    WHERE a.status='pending' AND s.status IN ('verified','pending') AND t.status IN ('verified','pending')`;
+function proposals(owner,{offset,limit},compact=false) {
     const who=[owner.actor,+owner.canReview];
-    const items=all(summary+`WHERE n.status='pending' AND (b.actor=? OR ?=1)`,who)
-        .map(r=>({...unpack(r),type:'node'}));
-    for (const r of all(`SELECT a.*,b.origin,b.actor, CASE WHEN `+inheritedWhere+` THEN 1 ELSE 0 END inherited,
-        s.title subjectTitle,t.title objectTitle FROM kg_assertions a JOIN kg_batches b ON b.batch=a.batch
-        JOIN (`+currentNodes+`) s ON a.subject=s.id JOIN (`+currentNodes+`) t ON a.object=t.id
-        WHERE a.status='pending' AND (b.actor=? OR ?=1) AND s.status IN ('verified','pending') AND t.status IN ('verified','pending')`,who)) {
-        items.push({...r,type:'assertion',conditions:JSON.parse(r.conditions)});
+    const nodes=compact?`SELECT n.id,n.title,n.version,n.batch,b.origin FROM (${currentNodes}) n
+        JOIN kg_batches b ON n.batch=b.batch `:summary;
+    const items=all(nodes+`WHERE n.status='pending' AND (b.actor=? OR ?=1) ORDER BY n.batch,n.id`,who)
+        .map(r=>({...(compact?r:unpack(r)),type:'node'}));
+    const columns=compact?'a.id,a.subject,a.object,a.predicate,a.version,a.batch':'a.*';
+    for (const r of all(`SELECT ${columns},b.origin,b.actor, CASE WHEN `+inheritedWhere+` THEN 1 ELSE 0 END inherited,
+        s.title subjectTitle,t.title objectTitle ${pendingLinks} AND (b.actor=? OR ?=1)
+        ORDER BY a.batch,a.id`,who)) {
+        if(!compact)r.conditions=JSON.parse(r.conditions);
+        items.push({...r,type:'assertion'});
     }
-    for (const r of all(`SELECT e.batch,e.node id,e.version,b.origin,b.actor FROM kg_edits e JOIN kg_batches b ON b.batch=e.batch
-        JOIN (`+currentNodes+`) n ON e.node=n.id WHERE e.decision IS NULL AND (b.actor=? OR ?=1)`,who)) {
+    for (const r of all(`SELECT e.batch,e.node id,n.title,e.version,n.version currentVersion,b.origin,b.actor FROM kg_edits e
+        JOIN kg_batches b ON b.batch=e.batch JOIN (`+currentNodes+`) n ON e.node=n.id
+        WHERE e.decision IS NULL AND (b.actor=? OR ?=1) ORDER BY e.batch`,who)) {
         items.push({...r,type:'edit'});
     }
+    if(compact)return items;
     return {...page(items,offset,limit),total:items.length};
 }
 function vocabulary() {
@@ -355,10 +364,19 @@ function write(name,args,owner,newTags=[]) {
             check(!one('SELECT 1 FROM kg_statements WHERE node=?',[id]),'Statement version pinned');
         }
         if (name==='create') check(!one('SELECT 1 FROM kg_nodes WHERE id=?',[id]),'ID already exists');
-        for (const e of command.assertions??[]) {
+        // Human writes publish immediately. Only a proposal can reference another draft by the same actor.
+        function endpoint(id,field) {
+            try { current(id,owner.canReview?humanVerified:owner); }
+            catch(e) {
+                if(e.message!=='Node unavailable')throw e;
+                throw Object.assign(e,{field,expected:owner.canReview?'Reviewed node ID':
+                    'Reviewed ID from search or your pending node ID from pending. Submit the node first.'});
+            }
+        }
+        for (const [i,e] of (command.assertions??[]).entries()) {
             check(!one('SELECT 1 FROM kg_assertions WHERE id=?',[e.id]),'ID already exists');
-            if (name==='link') current(e.subject,humanVerified);
-            current(e.object,humanVerified);
+            if (name==='link')endpoint(e.subject,'subject');
+            endpoint(e.object,name==='link'?'object':args.anchor?'anchor':'links['+i+'].object');
         }
     }
     if (args.dryRun) return {id,status:'valid',persisted:false};
@@ -454,6 +472,27 @@ function run(name,args,owner) {
             check(['field','kind','tags'].includes(facet) && typeof previous==='string' && typeof value==='string');
             store.changeKnowledge(owner,identifier(requestId),{action:'term',facet,previous,value:value.trim()},scope());
             return vocabulary();
+        }
+        // The sidebar polls a count. Fetch the compact index only when the reviewer opens it.
+        if (name==='pendingCount') return one(`SELECT
+            (SELECT COUNT(*) FROM (${currentNodes}) WHERE status='pending') +
+            (SELECT COUNT(*) ${pendingLinks}) +
+            (SELECT COUNT(*) FROM kg_edits e JOIN (${currentNodes}) n ON e.node=n.id WHERE e.decision IS NULL) total`);
+        if (name==='reviewQueue') return proposals(owner,{},true);
+        if (name==='pendingLink') {
+            const r=one(`SELECT a.basis,a.conditions,a.weight,a.confidence FROM kg_assertions a
+                WHERE a.id=? AND a.version=? AND a.batch=? AND a.status='pending'`,[identifier(args.id),args.version,args.batch]);
+            check(r,'Review conflict');
+            return {...r,conditions:JSON.parse(r.conditions)};
+        }
+        if (name==='reviewMany') {
+            const {requestId,accept}=args;
+            check(typeof accept==='boolean'&&Array.isArray(args.items)&&args.items.length>0);
+            const items=args.items.map(({type,id,batch,version})=>{
+                check(['node','assertion','edit'].includes(type));
+                return {type,id:identifier(id),batch:count(batch,1,1e9),version:count(version,1,1e9)};
+            });
+            return store.changeKnowledge(human,identifier(requestId),{action:'review-selected',accept,items},scope());
         }
         if (name==='review') return review(args);
         if (name==='approveInherited') return approveInherited(args);

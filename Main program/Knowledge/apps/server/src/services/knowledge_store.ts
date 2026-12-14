@@ -25,6 +25,13 @@ type LinkInput = Pick<Assertion, "id" | "subject" | "predicate" | "object" | "ba
     confidence: number;
 };
 
+interface ReviewItem {
+    type: "node" | "assertion" | "edit";
+    id: string;
+    batch: number;
+    version: number;
+}
+
 type Command =
     | { action:"fields"; id:string; version:number; field:string; secondaryFields:string[] }
     | { action:"trash"|"restore"|"purge"; nodes:{id:string;version:number}[] }
@@ -33,6 +40,7 @@ type Command =
         supports?: readonly (Basis & { basis: string })[]; publish?: boolean }
     | { action:"revise"; node:Omit<NodeInput,"statements">; version:number }
     | { action:"decide-edit"; proposal:number; accept:boolean }
+    | { action:"review-selected"; items: ReviewItem[]; accept:boolean }
     | { action:"propose-scale"; id:string; recipe:ScaleRecipe; fingerprint:string; reason:string }
     | { action: "review"; decisions: readonly {
         kind: "node" | "assertion" | "support" | "scale"; id: string; version: number; status: "verified" | "rejected" | "revoked"
@@ -386,11 +394,58 @@ function reviewBatch(command: Extract<Command, { action: "review" }>, batch: num
     }
 }
 
+// Resolve exactly the selection the reviewer saw, including dependencies across pages.
+function reviewSelected(command: Extract<Command,{action:"review-selected"}>, batch:number, visible?:ReadonlySet<string>) {
+    const db=getSql();
+    const {items,accept}=command;
+    const nodes=new Set<string>(),links=new Set<string>(),edits=new Set<number>(),revised=new Set<string>();
+    const conflict=()=>{throw new Error("Review conflict");};
+    for(const {type,id,version,batch:source} of items) {
+        if(type==="edit") {
+            if(edits.has(source)||!db.getRowOrNull(
+                "SELECT 1 FROM kg_edits WHERE batch=? AND node=? AND version=? AND decision IS NULL",[source,id,version])) conflict();
+            if(accept&&revised.has(id)) throw new Error("Competing revisions");
+            edits.add(source);
+            revised.add(id);
+        } else {
+            const ids=type==="node"?nodes:links;
+            const table=type==="node"?"kg_nodes":"kg_assertions";
+            if(ids.has(id)||!db.getRowOrNull(`SELECT 1 FROM ${table} WHERE id=? AND version=? AND batch=? AND status='pending'`,
+                [id,version,source])) conflict();
+            ids.add(id);
+        }
+    }
+    if(!accept) {
+        // A draft may have acquired more links since the queue opened. Never silently discard them.
+        for(const id of nodes) {
+            const rows=db.getRows<{id:string}>(`SELECT a.id FROM kg_assertions a
+                JOIN (${currentNodes}) s ON s.id=a.subject JOIN (${currentNodes}) t ON t.id=a.object
+                WHERE a.status='pending' AND (a.subject=? OR a.object=?)
+                AND s.status IN ('verified','pending') AND t.status IN ('verified','pending')`,[id,id]);
+            if(rows.some(r=>!links.has(r.id))) conflict();
+        }
+    }
+    const status=accept?"verified" as const:"rejected" as const;
+    const decisions=(kind:"node"|"assertion")=>items.filter(r=>r.type===kind).map(r=>({kind,id:r.id,version:r.version,status}));
+    reviewBatch({action:"review",decisions:decisions("node")},batch,visible);
+    for(const proposal of edits) editNode({action:"decide-edit",proposal,accept},batch,true,visible);
+    const assertions=decisions("assertion").filter(({id})=>{
+        if(!accept) return true;
+        // Text revisions just invalidated these links. Never approve their unseen versions.
+        if(edits.size&&db.getRowOrNull("SELECT 1 FROM kg_reviews WHERE batch=? AND kind='assertion' AND id=? AND status='pending'",[batch,id])) return false;
+        if(!db.getRowOrNull(`SELECT 1 FROM kg_assertions a
+            JOIN kg_nodes s ON s.id=a.subject AND s.status='verified'
+            JOIN kg_nodes t ON t.id=a.object AND t.status='verified' WHERE a.id=?`,[id])) throw new Error("Pending endpoints");
+        return true;
+    });
+    reviewBatch({action:"review",decisions:assertions},batch,visible);
+}
+
 /** Internal command for a single local library. Invoke under Trilium's execution context. */
 export function changeKnowledge(principal: Principal, requestId: string, command: Command, visible?:ReadonlySet<string>) {
     if (!principal.actor || !requestId || !principal.channel) throw new Error("Missing request identity");
     const review = principal.canReview && principal.origin==="human";
-    if (!review && (["fields","trash","restore","purge"].includes(command.action) || command.action==="term" || command.action==="review" || command.action==="decide-edit" || (command.action==="add" && command.publish))) {
+    if (!review && (["fields","trash","restore","purge"].includes(command.action) || command.action==="term" || command.action==="review" || command.action==="review-selected" || command.action==="decide-edit" || (command.action==="add" && command.publish))) {
         throw new Error("Review denied");
     }
     const digest = createHash("sha256").update(JSON.stringify([principal.origin, principal.channel, command])).digest("hex");
@@ -413,6 +468,9 @@ export function changeKnowledge(principal: Principal, requestId: string, command
         } else if (command.action==="revise" || command.action==="decide-edit") {
             writesNotes=review;
             editNode(command,batch,review,visible);
+        } else if (command.action==="review-selected") {
+            writesNotes=command.accept&&command.items.some(r=>r.type==="edit");
+            reviewSelected(command,batch,visible);
         } else if (command.action==="fields") {
             changeFields(command,visible);
         } else if (command.action==="trash"||command.action==="restore"||command.action==="purge") {

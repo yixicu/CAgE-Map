@@ -1,5 +1,5 @@
 import {L} from './preferences.mjs';
-import {esc,icon} from './icons.mjs';
+import {esc,icon,btn} from './icons.mjs';
 
 // Keep unmodified lines out of the DOM. Limit the edit search on long or unrelated texts.
 function changes(a,b) {
@@ -79,4 +79,83 @@ export function compare(host,{prior,draft},render) {
         if (b?.dataset.step) {at=(at+Number(b.dataset.step)+hunks.length)%hunks.length;show();}
     };
     show();
+}
+
+// Keep selection bound to the displayed snapshot. Pagination and opening a diff never broaden it.
+export function reviewQueue(items,origin) {
+    const size=100,chosen=new Set(),ai=items.filter(r=>r.origin==='ai'&&!r.inherited);
+    const nodes=new Map(items.filter(r=>r.type==='node').map(r=>[r.id,r]));
+    const name=r=>r.type==='assertion'?r.subjectTitle+' → '+r.objectTitle:r.title;
+    const description=r=>r.type==='assertion'?r.predicate:r.type==='edit'?L('Revision','修订'):L('New node','新节点');
+    let offset=0;
+    function list(start=0) {
+        offset=Math.max(0,Math.min(start,size*Math.floor((items.length-1)/size)));
+        if(!items.length)return `<div class="empty">${L('All caught up','没有待审核的内容')}</div>`;
+        const end=Math.min(items.length,offset+size);
+        const rows=items.slice(offset,end).map((r,i)=>`<div class="queue-row">
+            <input type="checkbox" data-pick-row="${offset+i}" aria-label="${esc(name(r))}">
+            <button data-action="review" data-index="${offset+i}" title="${esc(name(r))}">
+            ${icon(r.type==='node'?'file':r.type==='edit'?'edit':'link')}
+            <span>${esc(name(r))}</span><small>${r.inherited?L('Retained','继承'):origin[r.origin]} · ${esc(description(r))}</small></button></div>`).join('');
+        const pager=items.length<=size?'':`<div class="queue-pager">
+            ${btn('back',L('Previous page','上一页'),'inboxPage',offset?'data-index="'+(offset-size)+'"':'disabled')}
+            <span>${offset+1} – ${end} / ${items.length}</span>
+            ${btn('arrow',L('Next page','下一页'),'inboxPage',end<items.length?'data-index="'+end+'"':'disabled')}</div>`;
+        return `<div class="queue-list">
+            <div class="queue-bar"><label><input type="checkbox" data-pick-all>${L('Select all','全选')} · ${items.length}</label>
+            ${ai.length&&ai.length<items.length?`<button type="button" data-only-ai>${L('Select AI','选择 AI')} · ${ai.length}</button>`:''}
+            <small role="status"></small></div><div class="results">${rows}</div>
+            <div class="foot">${pager}<div class="queue-actions">
+            <button data-action="rejectBatch" class="danger">${L('Reject','驳回')}</button>
+            <button data-action="approveBatch" class="primary">${L('Approve','通过')}</button></div></div></div>`;
+    }
+    function bind(host) {
+        if(!host)return;
+        const all=host.querySelector('[data-pick-all]');
+        function sync(){
+            const n=chosen.size;
+            all.checked=n===items.length;
+            all.indeterminate=!!n&&!all.checked;
+            host.querySelector('[role=status]').textContent=n?n+L(' selected',' 项已选'):'';
+            for(const b of host.querySelectorAll('.queue-actions button'))b.disabled=!n;
+            for(const box of host.querySelectorAll('[data-pick-row]'))box.checked=chosen.has(items[+box.dataset.pickRow]);
+        }
+        function pick(rows) {chosen.clear();for(const r of rows)chosen.add(r);sync();}
+        host.querySelector('[data-only-ai]')?.addEventListener('click',()=>pick(ai));
+        host.onchange=e=>{
+            if(e.target===all)return pick(all.checked?items:[]);
+            const r=items[+e.target.dataset.pickRow];
+            if(!r)return;
+            if(e.target.checked)chosen.add(r);else chosen.delete(r);
+            sync();
+        };
+        sync();
+    }
+    function plan(accept,single) {
+        const selected=new Set(single?[single]:chosen),extra=[];
+        const include=r=>{if(r&&!selected.has(r)){extra.push(r);selected.add(r);}};
+        if(accept) {
+            const revisions=new Set();
+            for(const r of selected) {
+                if(r.type==='edit'){
+                    if(revisions.has(r.id))throw Error('Competing revisions');
+                    if(r.version!==r.currentVersion)throw Error('Outdated revision');
+                    revisions.add(r.id);
+                }
+                if(r.type==='assertion'){include(nodes.get(r.subject));include(nodes.get(r.object));}
+            }
+        } else {
+            for(const r of items)if(r.type==='assertion'&&(selected.has(nodes.get(r.subject))||selected.has(nodes.get(r.object))))include(r);
+        }
+        const rows=[...selected].map(({type,id,version,batch})=>({type,id,version,batch}));
+        const total=type=>rows.filter(r=>r.type===type).length;
+        const counts=[['node',L('Nodes','节点')],['assertion',L('Links','关系')],['edit',L('Revisions','修订')]]
+            .filter(([type])=>total(type)).map(([type,label])=>`<span>${label} <b>${total(type)}</b></span>`).join('');
+        const why=accept?L('Required pending nodes','需要一同通过的待审节点'):L('Links depending on rejected nodes','随节点一起驳回的关系');
+        const note=extra.length?`<details open class="queue-extra"><summary>${why} · ${extra.length}</summary>
+            ${extra.map(r=>`<div>${esc(name(r))}</div>`).join('')}</details>`:'';
+        const warn=accept&&total('edit')?`<small>${L('Links affected by changed text will need a fresh review.','正文或标题变化后，受影响的关系仍须复核。')}</small>`:'';
+        return {accept,items:rows,extra:extra.length,body:`<div class="body"><div class="queue-counts">${counts}</div>${note}${warn}</div>`};
+    }
+    return {items,list,bind,plan,get offset(){return offset;}};
 }

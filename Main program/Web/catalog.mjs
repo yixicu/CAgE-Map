@@ -10,7 +10,7 @@ const quantity={type:'object',additionalProperties:false,required:['scope','name
 const terms={type:'array',items:quantity,description:'AND. e.g. [{"scope":"medium","name":"uniform","value":true}]'};
 const fields={
     id,requestId:{...id,description:'Stable retry ID. Reuse only with identical input.'},subject:id,object:id,target:id,
-    anchor:{...id,description:'Existing target. Also supply relation and basis.'},
+    anchor:{...id,description:'Reviewed or your own pending node ID. Also supply relation and basis.'},
     title:{...str,maxLength:200},field:{...str,maxLength:120},kind:{...str,maxLength:120},
     secondaryFields:{...list,items:{...str,maxLength:120},uniqueItems:true,description:'Additional fields, excluding the primary field. Omit to preserve on revision. [] clears.'},
     fieldScope:{type:'string',enum:['any','primary','secondary'],description:'Match field in either role (default), primary only or secondary only.'},
@@ -25,7 +25,7 @@ const fields={
     lens:{type:'string',enum:['whole','roles']},dryRun:bool,direction:{type:'string',enum:['forward','both','reverse']}
 };
 
-fields.links={type:'array',minItems:1,maxItems:64,description:'Outgoing relationships. Use this or anchor, never both.',
+fields.links={type:'array',minItems:1,maxItems:64,description:'Outgoing links to reviewed nodes or your previously submitted pending nodes. Use links or anchor.',
     items:{type:'object',additionalProperties:false,required:['object','predicate','basis'],
         properties:Object.fromEntries(['object','predicate','basis','conditions','weight','confidence'].map(k=>[k,fields[k]]))}};
 fields.tags.description='Exact tag names from vocabulary(). Do not invent tags.';
@@ -59,8 +59,8 @@ export const tools = [
     tool('hypotheses','Find unlinked nodes or groups for review only','id','lens round destinationRound viaRound method includeWeak given predicateFilter limit radius','Ranked leads by method, levels, controls and verified evidence IDs. No inference or write.'),
     tool('locate','预估新节点的位置','id','given limit lens','锚点、跨层位置和建议'),
     tool('pending','列出本通道待审提案','','offset limit','待审对象和版本'),
-    tool('create','提交新节点，可附带最多 64 条指向已审核节点的关系',note,facets+' anchor relation basis links','待审批次与节点 ID'),
-    tool('link','提交有向断言','requestId id subject predicate object basis','weight confidence conditions dryRun','待审批次与断言 ID'),
+    tool('create','提交新节点，可附带最多 64 条指向正式节点或本通道已提交待审节点的关系',note,facets+' anchor relation basis links','待审批次与节点 ID'),
+    tool('link','提交有向断言，两端可为正式节点或本通道待审节点','requestId id subject predicate object basis','weight confidence conditions dryRun','待审批次与断言 ID'),
     tool('revise','提交完整替换稿，保留现行版本',note+' version',facets,'待审修订批次')
 ];
 export function expected(f) {
@@ -131,14 +131,14 @@ export function validate(name,args,web=false) {
     if (name==='create' && args.links) {
         const seen=new Set();
         args.links.forEach((item,i)=>{
-            if (item.object===args.id) bad('Invalid target','links['+i+'].object','Existing reviewed ID different from the new ID');
+            if (item.object===args.id) bad('Invalid target','links['+i+'].object','Reviewed or own pending ID different from the new ID');
             const key=JSON.stringify([item.object,item.predicate.trim(),item.basis.trim(),item.conditions||[],item.weight??1,item.confidence??1]);
             if (seen.has(key)) bad('Duplicate relationship','links['+i+']','Remove duplicate or provide different evidence');
             seen.add(key);
         });
     }
-    if (name==='link'&&args.subject===args.object) bad('Invalid object','object','Reviewed node ID different from subject');
-    if (name==='create'&&args.anchor===args.id) bad('Invalid anchor','anchor','Existing reviewed node ID different from new id');
+    if (name==='link'&&args.subject===args.object) bad('Invalid object','object','Reviewed or own pending node ID different from subject');
+    if (name==='create'&&args.anchor===args.id) bad('Invalid anchor','anchor','Reviewed or own pending node ID different from new id');
 }
 export function failure(e) {
     const error=e.code==='ENOENT'||e.message==='fetch failed'?'Start CAgE Map first':e.message;

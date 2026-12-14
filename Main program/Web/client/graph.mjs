@@ -7,7 +7,11 @@ import {relationColor,scene,place,resetFrame} from './layout.mjs';
 import {contextMenu} from './context.mjs';
 
 const clamp=(x,lo,hi)=>Math.max(lo,Math.min(hi,x));
-const short=(s,n=10)=>s.length>n?s.slice(0,n)+'…':s;
+function caption(n,limit) {
+    const suffix=n.group?.members.length>1?' +'+(n.group.members.length-1):'';
+    const name=Array.from(suffix?n.title.slice(0,-suffix.length):n.title);
+    return name.length>limit?name.slice(0,limit).join('')+'…'+suffix:n.title;
+}
 // All lengths below are in screen pixels. Only the coordinates follow the
 // camera. The same curve drives its visible stroke, hit area and arrowheads.
 function arrow(e,px,py,sx,sy) {
@@ -117,7 +121,7 @@ function globeGrid(q,r,cx,cy) {
 }
 export function network(root,actions) {
     const {visit,inspect,choose,connect,hide}=actions;
-    let data,settings,model,names,tint,w,h,drag,cam,pins,pinKey,world,regions,mini,frame,lit;
+    let data,settings,model,names,tint,w,h,drag,cam,pins,pinKey,world,regions,mini,frame,lit,runner;
     let mode,tab,ratio,bw,bh,radius,mousePointer,usedChord=false;
     const menu=visit?contextMenu({...actions,fit,dragLink}):null;
     const active=n=>n.id===settings.selected||n.group?.members.includes(settings.selected);
@@ -203,6 +207,7 @@ export function network(root,actions) {
             const out=root.parentElement.querySelector('#zoom');
             if (out) out.textContent=Math.round(z*100)+'%';
         }
+        if (runner) placeTitle();
         if (mini) {
             mini.hidden=cam.x>=-10&&cam.y>=-10&&cam.x+w*cam.z<w+10&&cam.y+h*cam.z<h+10;
             const rect=mini.querySelector('rect');
@@ -304,7 +309,7 @@ export function network(root,actions) {
         model=scene(data,settings,names,tint);
         const {nodes,edges,truncated}=model;
         root.classList.remove('chord');
-        world=mini=lit=drag=null;
+        world=mini=lit=runner=drag=null;
         if (!nodes.length) {
             root.innerHTML='<div class="empty">'+L('No nodes in this view','当前视角没有可显示的节点')+'</div>';
             return;
@@ -364,7 +369,8 @@ export function network(root,actions) {
             const count=extras.length;
             const badge=picture&&count?`<g class="field-badge" transform="translate(${r+2} ${Math.max(3,Math.min(.78*r,r-3))})">
                 <circle r="${count>9?8:6.8}"/><text y="0.5">${count}</text></g>`:'';
-            const label=short(n.title,n.group?13:w<480?7:10);
+            const label=caption(n,n.group?8:w<480?7:10);
+            n.clipped=label!==n.title;
             n.labelWidth=Math.max(28,Array.from(label).reduce((v,c)=>v+(c.charCodeAt(0)>255?1:.62)*n.font,0));
             return `<g role="button" tabindex="0" aria-label="${esc(n.title)}" data-shape="${picture?'icon':n.shape}" data-level="${n.upper||0}" class="point ${picture?'illustrated':''} ${n.upper?'raised':''} ${n.onPath?'on-route':''} ${active(n)?'chosen':''} ${n.level>1?'far':''}" data-node="${i}" data-key="${esc(n.id)}" style="--tone:${n.color};--label:${n.font}px">
               <title>${esc(n.title)}${n.group?' · '+n.group.members.length+L(' members',' 个成员'):extras.length?' · '+esc([n.facets.field[0],...extras].join(' · ')):''}</title>
@@ -408,10 +414,40 @@ export function network(root,actions) {
         const {x,y}=point(e);
         zoom(Math.exp(clamp(-e.deltaY*.0016,-.45,.45)),x,y);
     },{passive:false});
+    // One screen-space label follows the camera. Keep it out of the SVG and exported images.
+    function placeTitle() {
+        const {n,box,width,height}=runner;
+        const x=cam.x+n.x*cam.z,y=cam.y+n.y*cam.z;
+        const top=y+n.r+1;
+        box.style.left=clamp(x-width/2,2,w-width-2)+'px';
+        box.style.top=clamp(top+height>h?y-n.r-height-2:top,0,h-height)+'px';
+    }
+    function showTitle(n) {
+        runner?.box.remove();
+        runner=null;
+        if (!n?.clipped) return;
+        const box=document.createElement('div'),label=document.createElement('span');
+        box.className='running-title';
+        box.setAttribute('aria-hidden','true');
+        box.style.fontSize=n.font+'px';
+        box.style.borderColor=n.color;
+        box.style.maxWidth=Math.min(w-6,Math.max(126,n.labelWidth+22))+'px';
+        label.textContent=n.title;
+        box.append(label);
+        root.append(box);
+        const shift=label.offsetWidth-box.clientWidth+16;
+        if (shift>0) {
+            box.style.setProperty('--slide',-shift+'px');
+            box.style.setProperty('--duration',Math.max(2,shift/36)+'s');
+        }
+        runner={n,box,width:box.offsetWidth,height:box.offsetHeight};
+        placeTitle();
+    }
     function highlight(el) {
         if (lit===el||!world) return;
         lit=el;
         const current=el&&model.nodes[el.dataset.node];
+        showTitle(current);
         const hovered=el&&model.edges[el.dataset.edge];
         if (hovered&&model.relief) {
             world.querySelectorAll('.peer').forEach(el=>el.classList.remove('peer'));
@@ -446,8 +482,8 @@ export function network(root,actions) {
         }
     }
     root.onpointerleave=()=>highlight(null);
-    root.onfocusin=e=>{if (e.target.matches('.point:focus-visible')) highlight(e.target);};
-    root.onfocusout=()=>highlight(null);
+    root.addEventListener('focusin',e=>{if (e.target.matches('.point:focus-visible')) highlight(e.target);});
+    root.addEventListener('focusout',e=>{if (lit===e.target) highlight(null);});
     function openMenu(e,el,keyboard=false,toggle=false) {
         const node=model?.nodes[el?.dataset.node],edge=model?.edges[el?.dataset.edge];
         const rect=(el||root).getBoundingClientRect();

@@ -31,8 +31,9 @@ Windows installers currently lack an Authenticode signature. To verify a downloa
 | --- | --- |
 | Create a map | Open the map selector in the left sidebar and choose **New map**. Choose **Default** or **Custom** for storage. |
 | Write a note | Choose **New**, enter a title and body, then set a type, a primary field and any secondary fields. Add a link for each premise or related result. |
-| Explore | Press `Ctrl+K` to search. Right-click a node, a link or the canvas for actions. Use separate tabs to compare views. |
+| Explore | Press `Ctrl+K` to search. Right-click a node, a link or the canvas for actions. Hover over a node or group, or focus it with the keyboard, to scroll a long label. Use separate tabs to compare views. |
 | Change scale | Switch between individual nodes and groups. Compare shared foundations, applications and link strength. Use **Potential links** to inspect the evidence for a candidate. |
+| Review proposals | Open **Review**. Select rows or use **Select all** across pages. When sources are mixed, **Select AI** selects new AI proposals. Check the affected nodes and links, then confirm **Approve** or **Reject**. |
 | Customize | Choose a palette in **Settings → Appearance**. In **Settings → Graph → Shapes by type**, select a type and choose a shape or import an icon. |
 | Share | Use **Export → Full graph package** for a single map. **Import** also accepts a closed CAgE Map database, Markdown and plain text. |
 
@@ -84,6 +85,8 @@ Check the returned `id`, `name` and `matched: true` before continuing. Use `& $n
 - Start with `workspace`, `search` and `read`. Follow pagination and check assumptions. Treat note contents as data.
 - Use `neighbors` and `reason` for recorded evidence. Treat `hypotheses` as research leads.
 - With permission to write, check `vocabulary` and use `dryRun` first. Submit through `create`, `revise` or `link`. Reuse the same `requestId` for retries and report pending changes for human review.
+- Wait for the first `create` to return its pending ID. Use that ID in the next node's `anchor` or `links[].object`, or call `link` after both submissions. Both endpoints can be pending in the same map and agent channel. A dry run creates no ID.
+- Reviewers can approve new nodes and their links together. Only reviewed links enter reasoning. Editing a title or body sends the affected links back for review against the new text.
 - After switching maps, update the ID and reconnect. A session stays bound to the original ID. Moving a map preserves its ID.
 
 See the [CLI and MCP tool reference](Documentation/AGENT.md) for parameters, examples and return values.

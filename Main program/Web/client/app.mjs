@@ -1,5 +1,5 @@
 import {L,config,updatePrefs} from './preferences.mjs';
-import {compare} from './review.mjs';
+import {compare,reviewQueue} from './review.mjs';
 import {settingsPage} from './settings.mjs';
 import {choices} from './choices.mjs';
 import {transfers} from './transfer.mjs';
@@ -28,6 +28,9 @@ function localize() {
     'Statement version pinned':L("Formal statements lock this revision.",'该节点已绑定形式语句，暂不开放直接修改。'),'Node unavailable':L("Reviewed node unavailable.",'找不到已审核的目标节点。'),'ID already exists':L("ID already in use.",'这个 ID 已被使用。'),
     'Access denied':L("Open an authorized window with the launcher.",'请用启动脚本打开已授权的本地窗口。'),'Invalid text':L("Complete all required fields.",'请填写完整内容。'),'Contradictory context':L("Conflicting conditions.",'上下文条件冲突。')};
     Object.assign(messages,{
+        'Pending endpoints':L('Select both pending endpoints before approving the link.','请同时选择关系两端的待审节点。'),
+        'Competing revisions':L('Choose one revision per node. Compare the proposals before approving.','同一节点有多份修订，请比较后只选择一份。'),
+        'Outdated revision':L('A selected revision is out of date. Deselect it or reject it.','已选修订中有旧版本，请取消选择或驳回。'),
         'Map busy':L('Wait for the current request and switch again.','请等待本次处理完成后再切换。'),
         'Active map changed':L('Another window switched maps. Reload and check the map name.','其他窗口已经切图。请重新加载并确认图谱名称。'),
         'Invalid map name':L('Enter a map name of 1–64 characters.','请填写 1 到 64 个字符的图名。'),
@@ -450,7 +453,7 @@ function visit(id,newTab=false,anchor,locate=false) {
 }
 async function refresh(id=currentId,show=false) {
     const seq=++revision;
-    const [queue,terms]=await Promise.all([api('pending',{limit:1}),api('vocabulary')]);
+    const [queue,terms]=await Promise.all([api('pendingCount'),api('vocabulary')]);
     if (seq!==revision) return;
     vocabulary=terms;
     pending=queue;
@@ -464,6 +467,7 @@ function dismiss(force=false) {
     modalRevision++;
     if (dialog.contains($('#notice'))) document.body.append($('#notice'));
     dialog.close();
+    queue=confirmation=reviewItem=null;
     dialog.replaceChildren();
     return true;
 }
@@ -887,21 +891,44 @@ async function tracePath(request) {
     if (note) paintHeaderMode();
     paintMap(true);
 }
-let queueOffset=0;
+let queue,confirmation;
+function queuePage(offset) {
+    confirmation=null;
+    modal(L('Review queue','待审核'),queue.list(offset),'queue');
+    queue.bind(dialog.querySelector('.queue-list'));
+}
 async function inbox(offset=0) {
-    queueOffset=offset;
     closeSide();
-    const size=100;
-    pending=await api('pending',{limit:size,offset});
-    if (!pending.items.length&&offset) return inbox(Math.max(0,offset-size));
-    const pager=pending.total<=size?'':`<div class="foot">${offset+1} – ${offset+pending.items.length} / ${pending.total}
-        ${btn('back',L("Previous page",'上一页'),'inboxPage',offset?'data-index="'+(offset-size)+'"':'disabled')}
-        ${btn('arrow',L("Next page",'下一页'),'inboxPage',pending.next?'data-index="'+pending.next+'"':'disabled')}</div>`;
+    const serial=modalRevision,rows=await api('reviewQueue');
+    if(serial!==modalRevision)return;
+    pending={total:rows.length};
     paintSide();
-    modal(L("Review queue",'待审核'),`<div class="results">${pending.items.map((r,i)=>`<button data-action="review" data-index="${i}">
-        ${icon(r.type==='node'?'file':r.type==='edit'?'edit':'link')}
-        <span>${esc(r.title||(r.type==='edit'?title(r.id):(r.subjectTitle||title(r.subject))+' → '+(r.objectTitle||title(r.object))))}</span>
-        <small>${originName[r.origin]} · ${esc(r.predicate??(r.type==='edit'?L("revision",'修订'):L("New node",'新节点')))}</small></button>`).join('')||no(L("All caught up",'没有待审核的内容'))}</div>${pager}`);
+    queue=reviewQueue(rows,originName);
+    queuePage(offset);
+}
+function confirmSelection(accept,single) {
+    const plan=queue.plan(accept,single);
+    if(!plan.items.length)return;
+    if(single&&!plan.extra)return submitSelection(plan);
+    confirmation=plan;
+    const label=accept?L('Approve','通过'):L('Reject','驳回');
+    modal(label+' · '+plan.items.length,plan.body+`<div class="foot">
+        <button data-action="inboxPage" data-index="${queue.offset}">${L('Back','返回')}</button>
+        <button data-action="confirmBatch" class="primary ${accept?'':'queue-reject'}">${label}</button></div>`);
+}
+async function submitSelection({accept,items}) {
+    if(saveBusy)return;
+    const offset=queue.offset;
+    saveBusy=true;
+    dialog.inert=true;
+    try {
+        await api('reviewMany',{items,accept,requestId:uuid()});
+        await refresh();
+        await inbox(offset);
+    } catch(e) {
+        if(['Review conflict','Revision conflict','Pending endpoints'].includes(e.message))await inbox(offset);
+        throw e;
+    } finally {dialog.inert=false;saveBusy=false;}
 }
 function draftHtml(r) {
     return `<h2>${esc(r.title)}</h2><p>${esc(fieldNames(r))} / ${esc(kind(r))}　${tags(r)}</p><article>${markdown(r.markdown,names)}</article>`;
@@ -913,7 +940,7 @@ function affectedRows(rows) {
         (rows.next?btn('down',L('More links','更多关系'),'moreAffected','data-index="'+rows.next+'"',L('More','更多')):'');
 }
 async function review(index) {
-    const r=pending.items[index],serial=modalRevision;
+    const r=queue.items[index],serial=modalRevision;
     let content,comparison,affected;
     if (r.type==='edit') {
         [comparison,affected]=await Promise.all([api('proposal',{batch:r.batch}),api('affected',{id:r.id}),import('/diff.mjs')]);
@@ -923,7 +950,10 @@ async function review(index) {
         const [draft,placement,links]=await Promise.all([api('read',{id:r.id,limit:4000000}),api('locate',{id:r.id,limit:4}),api('affected',{id:r.id})]);
         affected=links;
         content=draftHtml(draft)+L("<h3>Placement</h3>",'<h3>位置候选</h3>')+placement.candidates.top.map(c=>link(c.id)).join(' · ');
-    } else content=facts(r);
+    } else {
+        const detail=await api('pendingLink',{id:r.id,version:r.version,batch:r.batch});
+        content=facts({...r,...detail});
+    }
     if (serial!==modalRevision||!dialog.open) return;
     reviewItem=r;
     if (affected?.total) content+=`<details class="affected" open><summary>${icon('link',16)}
@@ -931,18 +961,19 @@ async function review(index) {
         <div>${affectedRows(affected)}</div></details>`;
     if (comparison&&affected.total) content+=`<small>${L("Approving this revision will return its links to review.","接受修订后，已有关系将转为待审核。")}</small>`;
     modal(L("Review · ",'审核 · ')+originName[r.origin],`<div class="body">${content}</div>${footer('accept',L("Approve",'通过'),
-        btn('back',L('Back to queue','返回审核队列'),'inboxPage','class="back-queue" data-index="'+queueOffset+'"',L('Queue','队列'))+
+        btn('back',L('Back to queue','返回审核队列'),'inboxPage','class="back-queue" data-index="'+queue.offset+'"',L('Queue','队列'))+
         btn('close',L("Reject",'驳回'),'reject','',L("Reject",'驳回')))}`,comparison?'diff':'');
     if (comparison) compare($('#comparison'),comparison,draftHtml);
 }
 async function decide(accept,fromMap=false) {
+    if(!fromMap)return confirmSelection(accept,reviewItem);
     const {type,id,batch,version}=reviewItem;
     if (saveBusy) return;
     saveBusy=true;
     try {
         await api('review',{type,id,batch,version,accept,requestId:uuid()});
         await refresh();
-        if (fromMap) dismiss(true); else await inbox(queueOffset);
+        dismiss(true);
     } finally { saveBusy=false; }
 }
 async function versions() {
@@ -1221,7 +1252,9 @@ async function handle(button,event) {
         case 'openView': return openView(+index);
         case 'forgetView':quiet('views',saved('views',[]).filter((_,i)=>i!==+index));return favorites();
         case 'inbox': return inbox();
-        case 'inboxPage':return inbox(+index);
+        case 'inboxPage':return queuePage(+index);
+        case 'approveBatch':case 'rejectBatch':return confirmSelection(action==='approveBatch');
+        case 'confirmBatch':return submitSelection(confirmation);
         case 'review': return review(+index);
         case 'moreAffected': {
             const rows=await api('affected',{id:reviewItem.id,offset:+index});
@@ -1576,7 +1609,7 @@ async function start() {
     setInterval(async()=>{
         if (document.hidden||dialog.open||workspace.hidden||!document.hasFocus()) return;
         try {
-            const next=await api('pending',{limit:1});
+            const next=await api('pendingCount');
             if (next.total!==pending.total) { pending=next;paintSide(); }
         } catch {}
     },15000);

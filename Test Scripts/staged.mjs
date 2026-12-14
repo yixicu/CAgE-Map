@@ -12,7 +12,14 @@ const entry=join(stage,'App/Web/kg.mjs');
 const node=existsSync(join(stage,'App/node.exe'))?join(stage,'App/node.exe'):process.execPath;
 const dir=join(stage,'Libraries/personal');
 const start=performance.now();
-const service=spawn(node,['--optimize-for-size','--max-semi-space-size=4',entry,'serve'],{windowsHide:true,cwd:stage,env:{...process.env,CAGE_DESKTOP:'1',NODE_PATH:'',NODE_OPTIONS:''}});
+// Run the staged server on a private ephemeral port even when the user's desktop is open.
+// Scope the override to this child process. CLI and MCP discover its real address via its own library.
+const isolatedPort=`import { Server } from 'node:http';
+const listen=Server.prototype.listen;
+Server.prototype.listen=function(port,host,...rest){
+    return listen.call(this,port===42733&&host==='127.0.0.1'?0:port,host,...rest);
+};`;
+const service=spawn(node,['--optimize-for-size','--max-semi-space-size=4','--import','data:text/javascript,'+encodeURIComponent(isolatedPort),entry,'serve'],{windowsHide:true,cwd:stage,env:{...process.env,CAGE_DESKTOP:'1',NODE_PATH:'',NODE_OPTIONS:''}});
 let url,text='',log='';
 const closed=once(service,'exit');
 service.stdout.on('data',buf=>{text+=buf;url=text.match(/CAGE_READY (.+)\n/)?.[1];});
@@ -21,7 +28,8 @@ try {
     for(let i=0;i<700&&!url&&service.exitCode===null;i++)await sleep(50);
     if(!url)throw Error('Startup failed '+service.exitCode+' '+log.slice(-2000));
     console.log('Ready',Math.round(performance.now()-start)+' ms');
-    const {origin,hash}=new URL(url);
+    const {origin,hash,port}=new URL(url);
+    assert.notEqual(port,'42733');
     const session=await fetch(origin+'/session',{method:'POST',headers:{authorization:'Bearer '+hash.slice(8),origin,'content-type':'application/json'}});
     assert(session.ok);
     const headers={origin,cookie:session.headers.get('set-cookie').split(';')[0],'content-type':'application/json'};
@@ -56,16 +64,32 @@ try {
     const mcp=spawn(node,[entry,'--map',mapId,'mcp'],{windowsHide:true});
     const messages=[['initialize',{protocolVersion:'2025-11-25'}],['tools/list'],['tools/call',{name:'workspace'}],
         ['tools/call',{name:'create',arguments:{id:'proposed',requestId:'draft',title:'Proposed',markdown:'Pending',field:'Math',secondaryFields:['Space']}}]];
+    const batchReview=!/^0\.4\.[0-2]$/.test(readFileSync(join(stage,'App/version.txt'),'utf8').trim());
+    const childId='check-'+crypto.randomUUID();
+    if(batchReview)messages.push(['tools/call',{name:'create',arguments:{
+        id:childId,requestId:childId,title:'Linked draft',markdown:'Companion',
+        anchor:'proposed',relation:'Uses',basis:'Review together'
+    }}]);
     let lines='';
     mcp.stdout.on('data',v=>lines+=v);
     mcp.stdin.end(messages.map(([method,params],id)=>JSON.stringify({jsonrpc:'2.0',id,method,params})).join('\n')+'\n');
     const [exit]=await once(mcp,'exit');
     assert.equal(exit,0);
-    const [hello,mapping,bound,created]=lines.trim().split('\n').map(line=>JSON.parse(line).result);
+    const [hello,mapping,bound,created,childResult]=lines.trim().split('\n').map(line=>JSON.parse(line).result);
     assert.equal(hello.serverInfo.version,readFileSync(join(stage,'App/version.txt'),'utf8').trim());
     assert.equal(mapping.tools.length,15);
     assert.equal(JSON.parse(bound.content[0].text).matched,true);
     assert.equal(JSON.parse(created.content[0].text).status,'pending');
+    if(batchReview){
+        assert.equal(JSON.parse(childResult.content[0].text).status,'pending');
+        const rows=await api('reviewQueue');
+        assert.equal(rows.length,3);
+        assert(rows.some(r=>r.type==='assertion'&&r.subject===childId&&r.object==='proposed'));
+        assert.equal((await api('graph')).edges.length,1);
+        await api('reviewMany',{requestId:'reject-'+childId,items:rows.filter(r=>r.id!=='proposed'),accept:false});
+        assert.deepEqual((await api('reviewQueue')).map(r=>r.id),['proposed']);
+        console.log('Installed MCP linked two pending nodes. Human batch review preserved the unselected draft.');
+    }
     assert.equal((await api('pending')).total,1);
     const db=await fetch(origin+'/database',{method:'POST',headers:{...headers,'x-map-id':mapId,'content-type':'application/octet-stream'},
         body:readFileSync(join(dir,'document.db'))});

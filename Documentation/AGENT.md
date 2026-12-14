@@ -56,7 +56,7 @@ CLI 可用 `命令 首参数 --参数 值`，或 `命令 -` 从标准输入读�
 |`link`|有向边 `requestId, id, subject, predicate, object, basis [weight, confidence, conditions, dryRun]`|批次与断言 ID|
 |`revise`|完整替换稿 `requestId, id, version, title, markdown [field, secondaryFields, kind, tags, dryRun]`|候选批次。现行版本保留到审核通过|
 
-- ID 用字母、数字、下划线、点、冒号或短横线，最多 96 字符。`create` 的边从新节点指向已有正式节点。`link` 的 ID 是新的断言 ID。置信度在 0 到 1 之间，权重非负，默认均为 1。
+- ID 用字母、数字、下划线、点、冒号或短横线，最多 96 字符。`create` 的边从新节点指向已有正式节点或本通道先前提交的待审节点。`link` 的 ID 是新的断言 ID。置信度在 0 到 1 之间，权重非负，默认均为 1。
 - 写入时 `field` 是一个主领域字符串，`secondaryFields` 是互异的副领域字符串数组，不可含主领域。每个名称至多 120 字符。`revise` 省略副领域会保留原有项并去掉新主领域，传 `[]` 清空。读取时主领域在 `facets.field[0]`，未设副领域的节点可能省略 `facets.secondaryFields`。
 - `search` 的 `q` 包含主副领域。精确筛选传 `field`，可配 `fieldScope` 为 `any`（默认）、`primary` 或 `secondary`。`vocabulary.field` 每行的 `count` 含两种角色，`primaryCount` 只计主领域。仅更改属性不会让已审核的边重新待审。
 - `tags` 和 `predicateFilter` 是字符串数组。修订要保留原值时请完整传回 `field`、`kind`、`tags`，省略时分别默认为 `Unfiled`、`Note` 和空数组。字段名称保留大小写。标签最多 40 个，每个最长 64 字符，必须取自 `vocabulary().tags[].value`。领域与类型可提出新名称，随节点审核通过后登记。绑定形式语句的节点暂时锁定。
@@ -73,10 +73,17 @@ CLI 可用 `命令 首参数 --参数 值`，或 `命令 -` 从标准输入读�
 - 优先看 `alignment.repeated`、`scales`、`examples[].evidence`。`includeWeak=true` 才返回弱线索。`gap=true` 的两条关系落在不同成员上，不能拼成路径。`score` 仅在同一方法和档次中比较。`limited`、`local` 或 `exhausted` 时先缩小问题或指定层级，`interrupted` 给出中断的尺度组合。
 - 候选仅供复核。确认依据、条件和方向后，按委托另行提交 `link`。不可把候选当事实、前提或证明，不能自动提交。
 
+### 连续写入互相关联的节点
+
+1. 先提交节点 A。收到 `status: "pending"` 后使用返回的 `id`。`dryRun` 不会创建可引用的节点。
+2. 提交 B 时加入 `"anchor":"A","relation":"Uses","basis":"B 代入 A 给出的边界条件"`。多个目标可改用 `"links":[{"object":"A","predicate":"Uses","basis":"B 代入 A 给出的边界条件"}]`。
+3. 两端都已提交时可直接用 `link` 建边。需要环时先建节点，再补回边。每次新写入使用不同的 `requestId`。
+4. 以 `pending` 核对节点与关系，交给人工在 `Review` 中勾选并一并通过或驳回。新提案在通过前不参与正式推理。
+
 ### 出错后如何继续
 
 - `Switching maps` 表示切换尚未完成，稍后再核对 `workspace`。`Duplicate field` 会指出重复的 `secondaryFields[i]`。请去重并移除主领域。
 - 先从 `tools/list` 取得各工具的必填项、枚举和范围。格式错误时按 `field` 定位，照 `expected` 修改后重试。未知参数会列出允许的键。JSON 损坏时先修复对象语法。
 - 例如 `conditions[0].value` 误写为数字 1，会返回 `{"error":"Invalid conditions[0].value","field":"conditions[0].value","expected":"boolean"}`。改成 JSON 布尔值 `true`。`tags` 传 JSON 数组。遇到 `Unknown tag` 时用 `vocabulary` 重新选值，缺词请人工在节点编辑器随保存新建，或在 `Settings → Vocabulary` 登记。错误字段 `links[0].basis` 表示第一条新关系缺少合格的依据。
-- `create` 的 `anchor`、`relation`、`basis` 成组填写，与 `links` 互斥。单独建边需先等两端通过。请求已成功且要改内容时使用新 `requestId`。版本冲突先重新 `read`。
+- `create` 的 `anchor`、`relation`、`basis` 成组填写，与 `links` 互斥。`link` 两端都可用本图已审核 ID 或本通道的待审节点 ID。找不到目标时先查 `pending`。请求已成功且要改内容时使用新 `requestId`。版本冲突先重新 `read`。
 - 继承待审线可在网页核对。`neighbors`、正式路径和组织流只读取已审核的关系。`pending` 只列本通道有权查看的提案。agent 没有批量或逐项通过的权限。

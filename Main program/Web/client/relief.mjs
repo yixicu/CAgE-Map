@@ -7,8 +7,7 @@ export function representatives(view,names) {
     return group=>{
         const id=group.members.reduce((a,b)=>(count.get(b)||0)>(count.get(a)||0)?b:a);
         const n=names.get(id);
-        const name=n.title.length>8?n.title.slice(0,7)+'…':n.title;
-        return {n,title:name+(group.members.length>1?' +'+(group.members.length-1):'')};
+        return {n,title:n.title+(group.members.length>1?' +'+(group.members.length-1):'')};
     };
 }
 

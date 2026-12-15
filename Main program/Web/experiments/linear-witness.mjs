@@ -8,16 +8,70 @@ export function compareLinearClaim(config) {
 // A missing row is unknown, not zero. The caller supplies a trusted snapshot
 // of accepted source revisions and independently aligns axes/units/domains.
 export function comparePartialLinearClaim(config) {
+    validatePartialShape(config);
+    return compare(config,config.approvedRevisions);
+}
+
+const boundedId=id=>typeof id==='string'&&id.length>0&&id.length<=128;
+const approved=(revisions,source,revision)=>boundedId(source)&&boundedId(revision)&&
+    revisions.get(source)===revision;
+
+function validatePartialShape(config) {
     const {axes,steps,approvedRevisions,maxVisits=100_000}=config;
-    const boundedId=id=>typeof id==='string'&&id.length>0&&id.length<=128;
     if (!Array.isArray(axes)||axes.length>256||!axes.every(boundedId)||
         !Array.isArray(steps)||steps.length>256||!steps.every(boundedId)||
         !(approvedRevisions instanceof Map)||maxVisits>100_000)
         throw Error('Invalid partial comparison shape or budget');
-    return compare(config,approvedRevisions);
 }
 
-function compare({axes,steps,views,claim,maxVisits=100_000},approvedRevisions) {
+// Frame IDs denote caller-registered coordinate and unit conventions.
+// Explicit bridges are sparse operators, just like the law being tested.
+export function compareFramedLinearClaim(config) {
+    validatePartialShape(config);
+    const {axes,steps,views,claim,from,to,frames,approvedRevisions}=config;
+    if (!(frames instanceof Map)||!Array.isArray(views)||views.length!==2||
+        !views.every(view=>view instanceof Map)) throw Error('Invalid framed comparison');
+    const registered=new Set(axes),domains=new Map();
+    function domain(frame) {
+        if (!boundedId(frame)||!frames.has(frame)) return null;
+        if (!domains.has(frame)) {
+            const names=frames.get(frame);
+            if (!Array.isArray(names)||!names.length||names.length>axes.length||
+                names.some(axis=>!registered.has(axis))) throw Error('Invalid frame axes');
+            const set=new Set(names);
+            if (set.size!==names.length) throw Error('Duplicate frame axis');
+            domains.set(frame,set);
+        }
+        return domains.get(frame);
+    }
+    const inputDomain=domain(from),outputDomain=domain(to);
+    if (!inputDomain||!outputDomain||!outputDomain.has(claim?.output)||
+        !(claim.inputs instanceof Map)||[...claim.inputs.keys()].some(axis=>!inputDomain.has(axis)))
+        throw Error('Invalid claim frame');
+    const typed=views.map(view=>{
+        const rows=new Map(),inputs=new Map(),alignment=[];
+        let cursor=from;
+        const failure=(reason,index,step)=>({rows,inputs,alignment,blocker:{step,index,reason}});
+        for (const [index,step] of steps.entries()) {
+            if (!view.has(step)) return failure('operator-absent',index,step);
+            const operator=view.get(step);
+            if (operator?.from!==cursor) return failure('frame-mismatch',index,step);
+            const next=domain(operator.to);
+            if (!next) return failure('unknown-frame',index,step);
+            const {source,revision}=operator;
+            if (!approved(approvedRevisions,source,revision))
+                return failure('alignment-source-not-approved',index,step);
+            alignment.push({step,from:cursor,to:operator.to,source,revision});
+            inputs.set(step,domain(cursor));
+            rows.set(step,operator.rows);
+            cursor=operator.to;
+        }
+        return cursor===to?{rows,inputs,alignment}:failure('output-frame-mismatch',steps.length,null);
+    });
+    return compare({...config,views:typed.map(side=>side.rows)},approvedRevisions,typed);
+}
+
+function compare({axes,steps,views,claim,maxVisits=100_000},approvedRevisions,typed) {
     const validId=id=>typeof id==='string'&&id.length>0;
     const axisSet=new Set(axes);
     if (!Array.isArray(axes)||!axes.length||axisSet.size!==axes.length||!axes.every(validId)||
@@ -30,11 +84,13 @@ function compare({axes,steps,views,claim,maxVisits=100_000},approvedRevisions) {
     for (const [axis,value] of inputs) if (!axisSet.has(axis)||!Number.isFinite(value))
         throw Error('Invalid observable input');
 
-    function evaluate(view) {
+    function evaluate(view,index) {
+        const side=typed?.[index];
         let visits=0;
         const evidence=[];
-        const provenance=()=>approvedRevisions?{evidence}:{};
+        const provenance=()=>side?{evidence,alignment:side.alignment}:approvedRevisions?{evidence}:{};
         const incomplete=(status,extra)=>({status,value:null,steps:[...steps],visits,...provenance(),...extra});
+        if (side?.blocker) return incomplete('unmapped',{blocker:side.blocker});
         const spend=()=>visits<maxVisits&&(++visits,true);
         const compiled=new Map();
         function readPartialRow(step,axis) {
@@ -46,9 +102,7 @@ function compare({axes,steps,views,claim,maxVisits=100_000},approvedRevisions) {
             if (!(operator instanceof Map)) throw Error('Invalid partial operator');
             if (!operator.has(axis)) return {reason:'row-absent'};
             const {terms,source,revision}=operator.get(axis)??{};
-            if (typeof source!=='string'||!source.length||source.length>128||
-                typeof revision!=='string'||!revision.length||revision.length>128||
-                approvedRevisions.get(source)!==revision) return {reason:'source-not-approved'};
+            if (!approved(approvedRevisions,source,revision)) return {reason:'source-not-approved'};
             if (!Array.isArray(terms)||terms.length>axes.length) throw Error('Invalid partial row');
             if (evidence.length>=1024) return {limited:true,limit:'evidence'};
             const row=new Map();
@@ -56,7 +110,7 @@ function compare({axes,steps,views,claim,maxVisits=100_000},approvedRevisions) {
                 if (!spend()) return {limited:true,limit:'visits'};
                 if (!Array.isArray(term)||term.length!==2) throw Error('Invalid partial coefficient');
                 const [from,k]=term;
-                if (!axisSet.has(from)||!Number.isFinite(k)||row.has(from))
+                if (!(side?.inputs.get(step)??axisSet).has(from)||!Number.isFinite(k)||row.has(from))
                     throw Error('Invalid or duplicate partial coefficient');
                 row.set(from,k);
             }

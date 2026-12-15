@@ -62,3 +62,14 @@ test('refuses invalid axis labels and nonfinite or duplicate coefficients',()=>{
         claim:{output:'ct',inputs:new Map(),expected:0}}));
     assert.throws(()=>probe({ct:Infinity}));
 });
+
+test('rule differences are explainable without observing a numeric outcome',()=>{
+    const r=probe({ct:0});
+    assert.deepEqual(r.ruleDelta,[{axis:'ct',left:1,right:1.25},
+        {axis:'x',left:0,right:-.75}]);
+    assert.equal(r.change,'incomplete');
+    assert.deepEqual(probe({ct:0,x:0,y:5}).ruleDelta,r.ruleDelta);
+    const missing=compareLinearClaim({axes,steps,views:[view(),transformations[1]],
+        claim:{output:'ct',inputs:new Map(),expected:0}});
+    assert.equal(missing.ruleDelta,null);
+});

@@ -62,6 +62,14 @@ export function compareLinearClaim({axes,steps,views,claim,maxVisits=100_000}) {
     }
     const [left,right]=views.map(evaluate);
     const complete=result=>result.status==='supported'||result.status==='contradicted';
-    return {claim:{output,expected,tolerance},left,right,change:!(complete(left)&&complete(right))?'incomplete':
+    let ruleDelta=null;
+    if (left.terms&&right.terms) {
+        const a=new Map(left.terms),b=new Map(right.terms);
+        ruleDelta=axes.flatMap(axis=>{
+            const first=a.get(axis)??0,second=b.get(axis)??0;
+            return first===second?[]:[{axis,left:first,right:second}];
+        });
+    }
+    return {claim:{output,expected,tolerance},left,right,ruleDelta,change:!(complete(left)&&complete(right))?'incomplete':
         left.status===right.status?'same-verdict':'verdict-changed'};
 }

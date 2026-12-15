@@ -1,7 +1,23 @@
 // Compare one observable under two explicitly supplied linear rule sets.
 // Common axes, units and operation roles must be aligned by the caller.
 // Results are conditional model checks, not inferred or approved graph edges.
-export function compareLinearClaim({axes,steps,views,claim,maxVisits=100_000}) {
+export function compareLinearClaim(config) {
+    return compare(config);
+}
+
+// A missing row is unknown, not zero. The caller supplies a trusted snapshot
+// of accepted source revisions and independently aligns axes/units/domains.
+export function comparePartialLinearClaim(config) {
+    const {axes,steps,approvedRevisions,maxVisits=100_000}=config;
+    const boundedId=id=>typeof id==='string'&&id.length>0&&id.length<=128;
+    if (!Array.isArray(axes)||axes.length>256||!axes.every(boundedId)||
+        !Array.isArray(steps)||steps.length>256||!steps.every(boundedId)||
+        !(approvedRevisions instanceof Map)||maxVisits>100_000)
+        throw Error('Invalid partial comparison shape or budget');
+    return compare(config,approvedRevisions);
+}
+
+function compare({axes,steps,views,claim,maxVisits=100_000},approvedRevisions) {
     const validId=id=>typeof id==='string'&&id.length>0;
     const axisSet=new Set(axes);
     if (!Array.isArray(axes)||!axes.length||axisSet.size!==axes.length||!axes.every(validId)||
@@ -16,9 +32,39 @@ export function compareLinearClaim({axes,steps,views,claim,maxVisits=100_000}) {
 
     function evaluate(view) {
         let visits=0;
-        const incomplete=(status,extra)=>({status,value:null,steps:[...steps],visits,...extra});
+        const evidence=[];
+        const provenance=()=>approvedRevisions?{evidence}:{};
+        const incomplete=(status,extra)=>({status,value:null,steps:[...steps],visits,...provenance(),...extra});
+        const spend=()=>visits<maxVisits&&(++visits,true);
         const compiled=new Map();
-        for (const id of steps) {
+        function readPartialRow(step,axis) {
+            let rows=compiled.get(step);
+            if (!rows) compiled.set(step,rows=new Map());
+            if (rows.has(axis)) return {row:rows.get(axis)};
+            const operator=view.get(step);
+            if (!view.has(step)) return {reason:'operator-absent'};
+            if (!(operator instanceof Map)) throw Error('Invalid partial operator');
+            if (!operator.has(axis)) return {reason:'row-absent'};
+            const {terms,source,revision}=operator.get(axis)??{};
+            if (typeof source!=='string'||!source.length||source.length>128||
+                typeof revision!=='string'||!revision.length||revision.length>128||
+                approvedRevisions.get(source)!==revision) return {reason:'source-not-approved'};
+            if (!Array.isArray(terms)||terms.length>axes.length) throw Error('Invalid partial row');
+            if (evidence.length>=1024) return {limited:true,limit:'evidence'};
+            const row=new Map();
+            for (const term of terms) {
+                if (!spend()) return {limited:true,limit:'visits'};
+                if (!Array.isArray(term)||term.length!==2) throw Error('Invalid partial coefficient');
+                const [from,k]=term;
+                if (!axisSet.has(from)||!Number.isFinite(k)||row.has(from))
+                    throw Error('Invalid or duplicate partial coefficient');
+                row.set(from,k);
+            }
+            rows.set(axis,row);
+            evidence.push({step,axis,source,revision});
+            return {row};
+        }
+        if (!approvedRevisions) for (const id of steps) {
             if (compiled.has(id)) continue;
             if (!view.has(id)) return incomplete('unmapped',{unmappedStep:id});
             const entries=view.get(id);
@@ -41,13 +87,25 @@ export function compareLinearClaim({axes,steps,views,claim,maxVisits=100_000}) {
         // computing or storing the entire composite matrix.
         let active=new Map([[output,1]]);
         for (let i=steps.length-1;i>=0;i--) {
-            const next=new Map(),operator=compiled.get(steps[i]);
-            for (const [to,weight] of active) for (const [from,coefficient] of operator.get(to)??[]) {
-                if (++visits>maxVisits) return incomplete('limited');
-                const total=(next.get(from)??0)+weight*coefficient;
-                if (!Number.isFinite(total)) throw Error('Observable coefficient overflow');
-                if (total===0) next.delete(from);
-                else next.set(from,total);
+            const next=new Map(),step=steps[i],operator=compiled.get(step);
+            for (const [to,weight] of active) {
+                let row;
+                if (approvedRevisions) {
+                    if (!spend()) return incomplete('limited',{limit:'visits'});
+                    const found=readPartialRow(step,to);
+                    if (found.limited) return incomplete('limited',{limit:found.limit});
+                    if (found.reason) return incomplete('unmapped',{
+                        unmappedStep:step,blocker:{step,index:i,axis:to,reason:found.reason}
+                    });
+                    row=found.row;
+                } else row=operator.get(to);
+                for (const [from,coefficient] of row??[]) {
+                    if (!spend()) return incomplete('limited',{limit:'visits'});
+                    const total=(next.get(from)??0)+weight*coefficient;
+                    if (!Number.isFinite(total)) throw Error('Observable coefficient overflow');
+                    if (total===0) next.delete(from);
+                    else next.set(from,total);
+                }
             }
             active=next;
         }
@@ -58,7 +116,7 @@ export function compareLinearClaim({axes,steps,views,claim,maxVisits=100_000}) {
         const residual=value-expected;
         if (!Number.isFinite(residual)) throw Error('Observable result overflow');
         return {status:Math.abs(residual)<=tolerance?'supported':'contradicted',value,residual,
-            steps:[...steps],visits,terms,missing};
+            steps:[...steps],visits,terms,missing,...provenance()};
     }
     const [left,right]=views.map(evaluate);
     const complete=result=>result.status==='supported'||result.status==='contradicted';

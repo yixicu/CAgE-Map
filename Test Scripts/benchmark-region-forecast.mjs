@@ -1,0 +1,101 @@
+import {createHash} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+import {performance} from 'node:perf_hooks';
+import {extractProofDependencies,maskBridge,predictSupport} from './metamath-corpus.mjs';
+import {readMizar} from './mizar-corpus.mjs';
+import {scoreRegionPairs} from '../Main program/Web/experiments/region-forecast.mjs';
+
+const sha=x=>createHash('sha256').update(x).digest('hex');
+const [physPath,mmPath,mizarDir]=process.argv.slice(2);
+if(!physPath||!mmPath) throw Error('Usage: node benchmark-region-forecast.mjs physlib.json set.mm');
+const physBytes=readFileSync(physPath), mmBytes=readFileSync(mmPath);
+const phys=JSON.parse(physBytes);
+const {theorems}=extractProofDependencies(mmBytes.toString('utf8'));
+const mmNodes=[...theorems.keys()], known=new Set(mmNodes);
+const mmEdges=[...theorems].flatMap(([to,refs])=>refs.filter(n=>known.has(n)).map(n=>[n,to]));
+
+const average=xs=>xs.reduce((a,b)=>a+b,0)/xs.length;
+const percentile=(xs,p)=>[...xs].sort((a,b)=>a-b)[Math.ceil(xs.length*p)-1];
+function stable(ids,salt){
+    return ids.map(id=>[sha(salt+':'+id),id]).sort().map(([,id])=>id);
+}
+function hit(scores,truth,k){
+    const bins=new Map();
+    for(const [id,score] of scores){
+        const bin=bins.get(score)??[0,0]; bin[0]++; bin[1]+=Number(truth.has(id));bins.set(score,bin);
+    }
+    let hits=0;
+    for(const [, [count,good]] of [...bins].sort(([a],[b])=>b-a)){
+        if(k===0) break;const n=Math.min(k,count);hits+=n/count*good;k-=n;
+    }
+    return hits/truth.size;
+}
+function orderedBenchmark(nodes,edges,groupOf){
+    const groups=[...new Set(nodes.map(groupOf))].sort();
+    const groupIndex=new Map(groups.map((g,i)=>[g,i]));
+    const lookup=new Map(nodes.map(n=>[n,groupIndex.get(groupOf(n))]));
+    const n=groups.length, all=new Map();
+    for(const [from,to] of edges){
+        const i=lookup.get(from),j=lookup.get(to);
+        if(i===undefined||j===undefined) throw Error('Edge outside benchmark');
+        if(i===j) continue;
+        const k=i*n+j;
+        all.set(k,(all.get(k)??0)+1);
+    }
+    const eligible=[...all].filter(([,n])=>n>=2).map(([k])=>k);
+    const runs=[];
+    for(let seed=0;seed<5;seed++){
+        const truth=new Set(stable(eligible,'ordered-v1:'+seed).slice(0,Math.max(1,Math.floor(eligible.length/10))));
+        if(!truth.size) throw Error('No eligible pairs');
+        const visible=[...all].filter(([k])=>!truth.has(k)).map(([k,w])=>[Math.floor(k/n),k%n,w]);
+        const start=performance.now();
+        const result=scoreRegionPairs(n,visible);
+        const ms=performance.now()-start;
+        if(result.status!=='evaluated') throw Error('Benchmark exhausted budget');
+        let oriented=0,wins=0,ties=0;
+        for(const k of truth){
+            const reverse=(k%n)*n+Math.floor(k/n);
+            if(all.has(reverse)) continue;
+            oriented++;
+            const a=result.paths.get(k)??0,b=result.paths.get(reverse)??0;
+            wins+=Number(a>b);ties+=Number(a===b);
+        }
+        const covered=[...truth].filter(k=>result.paths.has(k)).length/truth.size;
+        runs.push({hidden:truth.size,degreeRecall:hit(result.degree,truth,truth.size),
+            pathRecall:hit(result.paths,truth,truth.size),pathCoverage:covered,
+            directionWin:oriented?wins/oriented:null,directionTie:oriented?ties/oriented:null,
+            visits:result.visits,ms});
+    }
+    return {nodes:nodes.length,edges:edges.length,regions:n,visibleBeforeMask:all.size,
+        ...Object.fromEntries(['hidden','degreeRecall','pathRecall','pathCoverage','directionWin','directionTie','visits']
+            .map(k=>[k,average(runs.map(r=>r[k]).filter(x=>x!==null))])),p95ms:percentile(runs.map(r=>r.ms),.95)};
+}
+const modules=new Map(phys.nodes.map(([id,,module])=>[id,module]));
+const positions=new Map(mmNodes.map((id,i)=>[id,i]));
+const macros={
+    physlibDomain:orderedBenchmark([...modules.keys()],phys.edges,id=>modules.get(id).split('.').slice(0,2).join('.')),
+    physlibSubdomain:orderedBenchmark([...modules.keys()],phys.edges,id=>modules.get(id).split('.').slice(0,3).join('.')),
+    metamathBlocks:orderedBenchmark(mmNodes,mmEdges,id=>Math.floor(positions.get(id)/640)),
+};
+if(mizarDir){
+    const mizar=readMizar(mizarDir);
+    macros.mizarArticles=orderedBenchmark([...mizar.nodes.keys()],mizar.edges,id=>mizar.nodes.get(id));
+}
+const nodes=[...modules.keys()],graph={nodes,edges:phys.edges};
+const incoming=new Set(phys.edges.map(([,v])=>v)),outgoing=new Map();
+for(const [u,v] of phys.edges){
+    const set=outgoing.get(u)??[];set.push(v);outgoing.set(u,set);
+}
+const hidden=stable(nodes.filter(id=>incoming.has(id)&&outgoing.has(id)),'physics-holdout-v1').slice(0,128);
+const anchors=hidden.map(id=>{
+    const {visible,answer}=maskBridge(graph,id),anchor=stable(outgoing.get(id),'anchor-v1')[0];
+    const t=performance.now(),out=predictSupport(visible,anchor),ms=performance.now()-t;
+    if(out.status!=='evaluated') throw Error('Anchored scorer exhausted budget');
+    const truth=new Set(answer.incoming);
+    return {degree:hit(out.degree,truth,10),twoHop:hit(out.paths,truth,10),
+        coverage:Number(out.paths.size>0),candidateRecall:[...truth].filter(id=>out.paths.has(id)).length/truth.size,
+        visits:out.visits,ms};
+});
+console.log(JSON.stringify({sha256:{physlib:sha(physBytes),metamath:sha(mmBytes)},macros,
+    physlibAnchored:{examples:anchors.length,...Object.fromEntries(['degree','twoHop','coverage','candidateRecall','visits']
+        .map(k=>[k,average(anchors.map(r=>r[k]))])),p95ms:percentile(anchors.map(r=>r.ms),.95)}},null,2));

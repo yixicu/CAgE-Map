@@ -114,3 +114,23 @@
 宏平均 11.6%→22.4%，但约 78% 的原前提依然没有排进前十。按窗口，每个已掩码图的排序前计算 p95 为约 0.06–0.17 ms，不含抽取、掩码、评分和 I/O。本次不声称自动找到缺失节点、确定有桥、跨来源泛化或预测物理；八窗是八个题材、同一个证明库，并不是八套独立来源。真实语料目前仅有单一种类的证明边，因此没有为上一轮强行制造 context 边；这次比较的是出度与两步基线，不是区域原型的成绩。下一阶段优先加不同来源和物理推导图、公开的失败用例及非锚定任务，然后比较有向区域摘要与局部基线，避免把这批窗口当调参后的独立终测。
 
 复现：`node "Test Scripts/benchmark-metamath-bridges.mjs" /path/to/set.mm`；`node --test "Test Scripts/"*.test.mjs` 共 55 项通过，现有合成 SQLite CLI/MCP 测试通过。
+
+## 研究原型 11 · 不给目标区域，盲排缺失的有向区域关系
+
+新增一项无需给出目标区域或节点的评估。在公开图中按已有章节/模块（Metamath 用固定声明区块）聚合有向边，得到区域对之间的可见边数。在有至少 2 条原关系的有向区域对中，按五个固定掩码各删约 10% 的整个区域对，即同时删掉其中全部边。删后才计算度数、邻接和路径。评分器只输入区域数和剩余有向边数，没有真值、公式、区域名称、模型或被藏区域对。两步分数为 sum_j (w_ij/out_i)(w_jk/out_j)，只排名未观测的 i→k；基线为剩余出度(i)×入度(k)。不把权重解释为时间动力学，不证明真实图里存在缺失关系。评估阶段对已知正例算 Recall@K，K 等于本折隐藏的区域对数；不把未验证区域当负例。
+
+| 数据/尺度 | 区域数 | 每折隐藏对 | 出入度 Recall@K | 两步 Recall@K | 隐藏对能进入两步候选的比例 |
+|---|---:|---:|---:|---:|---:|
+| Physlib 粗模块 | 15 | 2 | 10.0% | 0.0% | 60.0% |
+| Physlib 子模块 | 83 | 18 | 6.7% | 20.0% | 55.6% |
+| Metamath 声明区块 | 76 | 186 | 57.6% | 43.4% | 94.4% |
+| Mizar 文章 | 33 | 16 | 13.8% | 6.3% | 70.0% |
+
+没有通用胜者：Metamath 候选覆盖高却排名较差，粗尺度 Physlib 主要受样本少与分辨率影响，不能从五个相关掩码推断稳健优势。只看没有已知反向边的测试对时，算法严格偏向正确方向的比例分别为 50.0%、57.7%、94.4%、70.0%，相应平票 50.0%、41.1%、5.6%、30.0%。五次区域评分平均考察 295 至 30,823 个区域操作或候选位置，计数含全部有序区域对的度数对照，实验入口限制最多 512 区。评分不含读库、聚合和图谱服务成本，不能视为生产性能。
+
+Physlib 另做 128 次整点遮盖、有下游锚点的比较：前提 Recall@10 5.6%→37.1%；85.2% 有任何两步候选，但候选集合里仅覆盖 50.3% 的真实前提，定位失败与排序失败需分别优化。该结果不是无锚点缺失节点的命中率。三个来源的语义分开：Physlib 为 Lean proof-term 引用（8,205 声明、47,697 图内 proof 边；不混入 docref、其他关联或 Mathlib）；Metamath 为定理间实际引用（48,618 节点、908,418 边）；MPTP2078 为 Mizar 的依赖分析所选的 bushy 前提列表，仅保留 2,078 个题中定理之间的 3,979 条边，绝非同一种证明引用。
+
+复现（数据只在本地缓存，不提交大语料）：
+- [LeanGraph 公共导出](https://huggingface.co/datasets/uw-math-ai/math-graph)，Physlib ID 4dab475e-fc9f-4f8c-8370-5a33d10b610d，下载 API 的 formal_dependency/train/0–2.parquet 和 statement_formal/train/0.parquet，按 extract-physlib-proof.py 中的文件名保存。SHA-256 依次为 741b57f398b4bff5ceabe4a77a044cd3ea7e2404bc918c68f1ac7a73d5568291、754fc5978032652e8f18aedf12944a8e0831bfa68359877c0495993bb8061a42、aa8da6e8a093a5cce82272693a3117d59b1bfcee2e52a12854d1e20503b5fe65、f091bcea9497745d5dbee891311e1c3cfa3d7e2e312008e5208eb37dae804191。无已确认的上游 Physlib commit；仅固定这些文件。DuckDB 1.4.4：`python "Test Scripts/extract-physlib-proof.py" /path/to/parquets > physlib-proof.json`，导出文件 SHA-256 be4fa06df98e38fa4d9c86d178c2aacaf742e1e6fd0104ede1b23a19b1cbdc14。
+- Metamath 沿用 10 的固定版本；[MPTP2078](https://github.com/JUrban/MPTP2078/tree/9bb6fd1d66f22f78a6b90bcaaf1e203ec30aa23c) 使用 bushy，不用 chainy。`node "Test Scripts/benchmark-region-forecast.mjs" physlib-proof.json /path/to/set.mm /path/to/MPTP2078`。58 项测试通过，既有合成 SQLite CLI/MCP 冒烟通过；预测仍未接入生产 MCP。
+- 下一轮采用留出验证比较度数校正与路径证据的结合，在固定终测之外调整；引入匹配遮盖的无目标对照，分别评估候选覆盖和排序。区域内部性质、无锚点缺失节点、自动分区、跨关系类型排序仍未完成。

@@ -1,3 +1,5 @@
+import {ExactBitBudget, exactDyadic} from './exact-dyadic.mjs';
+
 // Compare one observable under two explicitly supplied linear rule sets.
 // Common axes, units and operation roles must be aligned by the caller.
 // Results are conditional model checks, not inferred or approved graph edges.
@@ -9,7 +11,14 @@ export function compareLinearClaim(config) {
 // of accepted source revisions and independently aligns axes/units/domains.
 export function comparePartialLinearClaim(config) {
     validatePartialShape(config);
-    return compare(config,config.approvedRevisions);
+    return compare(config,config.approvedRevisions,undefined,numericOracle(config));
+}
+
+function numericOracle({arithmetic,maxExactBits=4096}) {
+    if (arithmetic===undefined||arithmetic==='float64') return null;
+    if (arithmetic!=='exact-dyadic'||!Number.isSafeInteger(maxExactBits)||
+        maxExactBits<53||maxExactBits>4096) throw Error('Invalid arithmetic or exact bit budget');
+    return exactDyadic(maxExactBits);
 }
 
 const boundedId=id=>typeof id==='string'&&id.length>0&&id.length<=128;
@@ -68,10 +77,10 @@ export function compareFramedLinearClaim(config) {
         }
         return cursor===to?{rows,inputs,alignment}:failure('output-frame-mismatch',steps.length,null);
     });
-    return compare({...config,views:typed.map(side=>side.rows)},approvedRevisions,typed);
+    return compare({...config,views:typed.map(side=>side.rows)},approvedRevisions,typed,numericOracle(config));
 }
 
-function compare({axes,steps,views,claim,maxVisits=100_000},approvedRevisions,typed) {
+function compare({axes,steps,views,claim,maxVisits=100_000},approvedRevisions,typed,exact) {
     const validId=id=>typeof id==='string'&&id.length>0;
     const axisSet=new Set(axes);
     if (!Array.isArray(axes)||!axes.length||axisSet.size!==axes.length||!axes.every(validId)||
@@ -112,7 +121,7 @@ function compare({axes,steps,views,claim,maxVisits=100_000},approvedRevisions,ty
                 const [from,k]=term;
                 if (!(side?.inputs.get(step)??axisSet).has(from)||!Number.isFinite(k)||row.has(from))
                     throw Error('Invalid or duplicate partial coefficient');
-                row.set(from,k);
+                row.set(from,exact?exact.read(k):k);
             }
             rows.set(axis,row);
             evidence.push({step,axis,source,revision});
@@ -137,51 +146,69 @@ function compare({axes,steps,views,claim,maxVisits=100_000},approvedRevisions,ty
             }
             compiled.set(id,rows);
         }
-        // Pull the requested row through operations in reverse order, without
-        // computing or storing the entire composite matrix.
-        let active=new Map([[output,1]]);
-        for (let i=steps.length-1;i>=0;i--) {
-            const next=new Map(),step=steps[i],operator=compiled.get(step);
-            for (const [to,weight] of active) {
-                let row;
-                if (approvedRevisions) {
-                    if (!spend()) return incomplete('limited',{limit:'visits'});
-                    const found=readPartialRow(step,to);
-                    if (found.limited) return incomplete('limited',{limit:found.limit});
-                    if (found.reason) return incomplete('unmapped',{
-                        unmappedStep:step,blocker:{step,index:i,axis:to,reason:found.reason}
-                    });
-                    row=found.row;
-                } else row=operator.get(to);
-                for (const [from,coefficient] of row??[]) {
-                    if (!spend()) return incomplete('limited',{limit:'visits'});
-                    const total=(next.get(from)??0)+weight*coefficient;
-                    if (!Number.isFinite(total)) throw Error('Observable coefficient overflow');
-                    if (total===0) next.delete(from);
-                    else next.set(from,total);
+        try {
+            // Pull the requested row through operations in reverse order, without
+            // computing or storing the entire composite matrix.
+            let active=new Map([[output,exact?exact.one:1]]);
+            for (let i=steps.length-1;i>=0;i--) {
+                const next=new Map(),step=steps[i],operator=compiled.get(step);
+                for (const [to,weight] of active) {
+                    let row;
+                    if (approvedRevisions) {
+                        if (!spend()) return incomplete('limited',{limit:'visits'});
+                        const found=readPartialRow(step,to);
+                        if (found.limited) return incomplete('limited',{limit:found.limit});
+                        if (found.reason) return incomplete('unmapped',{
+                            unmappedStep:step,blocker:{step,index:i,axis:to,reason:found.reason}
+                        });
+                        row=found.row;
+                    } else row=operator.get(to);
+                    for (const [from,coefficient] of row??[]) {
+                        if (!spend()) return incomplete('limited',{limit:'visits'});
+                        const total=exact?exact.add(next.get(from)??exact.zero,exact.multiply(weight,coefficient)):
+                            (next.get(from)??0)+weight*coefficient;
+                        if (!exact&&!Number.isFinite(total)) throw Error('Observable coefficient overflow');
+                        if (exact?exact.isZero(total):total===0) next.delete(from);
+                        else next.set(from,total);
+                    }
                 }
+                active=next;
             }
-            active=next;
+            const terms=axes.filter(axis=>active.has(axis)).map(axis=>[axis,active.get(axis)]);
+            const missing=terms.filter(([axis])=>!inputs.has(axis)).map(([axis])=>axis);
+            if (exact) {
+                const shown=terms.map(([axis,k])=>[axis,exact.show(k)]);
+                if (missing.length) return incomplete('unknown',{terms:shown,missing});
+                let value=exact.zero;
+                for (const [axis,k] of terms) value=exact.add(value,exact.multiply(k,exact.read(inputs.get(axis))));
+                const residual=exact.add(value,exact.negate(exact.read(expected)));
+                return {status:exact.within(residual,exact.read(tolerance))?'supported':'contradicted',
+                    value:exact.show(value),residual:exact.show(residual),
+                    steps:[...steps],visits,terms:shown,missing,...provenance()};
+            }
+            if (missing.length) return incomplete('unknown',{terms,missing});
+            const value=terms.reduce((sum,[axis,k])=>sum+k*inputs.get(axis),0);
+            const residual=value-expected;
+            if (!Number.isFinite(residual)) throw Error('Observable result overflow');
+            return {status:Math.abs(residual)<=tolerance?'supported':'contradicted',value,residual,
+                steps:[...steps],visits,terms,missing,...provenance()};
+        } catch (error) {
+            if (error instanceof ExactBitBudget) return incomplete('limited',{limit:'exact-bit-budget'});
+            throw error;
         }
-        const terms=axes.filter(axis=>active.has(axis)).map(axis=>[axis,active.get(axis)]);
-        const missing=terms.filter(([axis])=>!inputs.has(axis)).map(([axis])=>axis);
-        if (missing.length) return incomplete('unknown',{terms,missing});
-        const value=terms.reduce((sum,[axis,k])=>sum+k*inputs.get(axis),0);
-        const residual=value-expected;
-        if (!Number.isFinite(residual)) throw Error('Observable result overflow');
-        return {status:Math.abs(residual)<=tolerance?'supported':'contradicted',value,residual,
-            steps:[...steps],visits,terms,missing,...provenance()};
     }
     const [left,right]=views.map(evaluate);
     const complete=result=>result.status==='supported'||result.status==='contradicted';
+    const zero=exact?exact.show(exact.zero):0;
     let ruleDelta=null;
     if (left.terms&&right.terms) {
         const a=new Map(left.terms),b=new Map(right.terms);
         ruleDelta=axes.flatMap(axis=>{
-            const first=a.get(axis)??0,second=b.get(axis)??0;
-            return first===second?[]:[{axis,left:first,right:second}];
+            const first=a.get(axis)??zero,second=b.get(axis)??zero;
+            const equals=exact?first.mantissa===second.mantissa&&first.exponent===second.exponent:first===second;
+            return equals?[]:[{axis,left:first,right:second}];
         });
     }
-    return {claim:{output,expected,tolerance},left,right,ruleDelta,change:!(complete(left)&&complete(right))?'incomplete':
+    return {...(exact?{arithmetic:'exact-dyadic'}:{}),claim:{output,expected,tolerance},left,right,ruleDelta,change:!(complete(left)&&complete(right))?'incomplete':
         left.status===right.status?'same-verdict':'verdict-changed'};
 }

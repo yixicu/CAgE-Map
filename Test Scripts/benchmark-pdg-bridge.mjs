@@ -13,13 +13,16 @@ const count = (map,key) => map.set(key,(map.get(key) ?? 0)+1);
 const key = (a,b) => a+':'+b;
 const ruleKey = (a,b) => JSON.stringify([a.rule,b.rule]);
 
-export function readPdg(data) {
+export function readPdg(data, { preserveSlots = false } = {}) {
   const steps=[];
-  const refs = list => [...new Set(list.map(local=>{
-    const global=data['expr local to global'][local];
-    if (!Object.hasOwn(data.expressions,global)) throw new Error('unknown expression: '+local);
-    return global;
-  }))];
+  const refs = list => {
+    const slots = list.map(local=>{
+      const global=data['expr local to global'][local];
+      if (!Object.hasOwn(data.expressions,global)) throw new Error('unknown expression: '+local);
+      return global;
+    });
+    return preserveSlots ? slots : [...new Set(slots)];
+  };
   Object.values(data.derivations).forEach((derivation,region)=>{
     for(const s of Object.values(derivation.steps)) {
       if (typeof s['inf rule']!=='string') throw new Error('missing categorical rule');
@@ -35,11 +38,11 @@ export function maskExpression(steps,expression) {
     ['inputs','outputs','feeds'].map(role=>[role,s[role].filter(x=>x!==expression)]))}));
 }
 
-function bridgeIndex(steps) {
+export function bridgeIndex(steps) {
   const incoming=new Map(), outgoing=new Map();
   for(const s of steps) {
-    for(const id of s.inputs) index(incoming,id).push(s);
-    for(const id of s.outputs) index(outgoing,id).push(s);
+    for(const id of new Set(s.inputs)) index(incoming,id).push(s);
+    for(const id of new Set(s.outputs)) index(outgoing,id).push(s);
   }
   const result=new Map();
   for(const [id,producers] of outgoing) {
@@ -150,9 +153,13 @@ function benchmark(steps) {
     maxScoreMs:Math.max(...cases.map(c=>c.ms)),results};
 }
 
-if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
-  const buf=readFileSync(process.argv[2]);
+export function readPinnedPdg(path) {
+  const buf=readFileSync(path);
   const sha=createHash('sha1').update('blob '+buf.length+'\0').update(buf).digest('hex');
   if(sha!==PIN) throw new Error('wrong PDG source blob: '+sha);
-  console.log(JSON.stringify(benchmark(readPdg(JSON.parse(buf))),null,2));
+  return JSON.parse(buf);
+}
+
+if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
+  console.log(JSON.stringify(benchmark(readPdg(readPinnedPdg(process.argv[2]))),null,2));
 }

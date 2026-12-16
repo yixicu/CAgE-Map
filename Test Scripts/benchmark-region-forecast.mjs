@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import {performance} from 'node:perf_hooks';
 import {extractProofDependencies,maskBridge,predictSupport} from './metamath-corpus.mjs';
 import {readMizar} from './mizar-corpus.mjs';
-import {scoreRegionPairs} from '../Main program/Web/experiments/region-forecast.mjs';
+import {scoreRegionPairs,stitchRegionPairs} from '../Main program/Web/experiments/region-forecast.mjs';
 
 const sha=x=>createHash('sha256').update(x).digest('hex');
 const [physPath,mmPath,mizarDir]=process.argv.slice(2);
@@ -35,6 +35,8 @@ function orderedBenchmark(nodes,edges,groupOf){
     const groupIndex=new Map(groups.map((g,i)=>[g,i]));
     const lookup=new Map(nodes.map(n=>[n,groupIndex.get(groupOf(n))]));
     const n=groups.length, all=new Map();
+    const indices=new Map(nodes.map((node,i)=>[node,i])), nodeRegions=nodes.map(node=>lookup.get(node));
+    const raw=edges.map(([a,b])=>[indices.get(a),indices.get(b)]);
     for(const [from,to] of edges){
         const i=lookup.get(from),j=lookup.get(to);
         if(i===undefined||j===undefined) throw Error('Edge outside benchmark');
@@ -52,6 +54,17 @@ function orderedBenchmark(nodes,edges,groupOf){
         const result=scoreRegionPairs(n,visible);
         const ms=performance.now()-start;
         if(result.status!=='evaluated') throw Error('Benchmark exhausted budget');
+        const out=Array(n).fill(0), incoming=Array(n).fill(0);
+        for(const [i,j,w] of visible){out[i]+=w;incoming[j]+=w;}
+        const visibleRaw=raw.filter(([i,j])=>!truth.has(nodeRegions[i]*n+nodeRegions[j]));
+        const t=performance.now(), stitched=stitchRegionPairs(n,nodeRegions,visibleRaw);
+        const stitchMs=performance.now()-t;
+        if(stitched.status!=='evaluated') throw Error('Stitch benchmark exhausted budget');
+        const support=(scores)=>[...truth].filter(k=>scores.has(k)).length/truth.size;
+        const zeroOut=[...truth].filter(k=>!out[Math.floor(k/n)]).length/truth.size;
+        const zeroIn=[...truth].filter(k=>!incoming[k%n]).length/truth.size;
+        const normalized=new Map([...stitched.direct].map(([k,w])=>[k,w/result.degree.get(k)]));
+        if([...normalized.values()].some(x=>!Number.isFinite(x))) throw Error('Unexpected stitch outside degree coverage');
         let oriented=0,wins=0,ties=0;
         for(const k of truth){
             const reverse=(k%n)*n+Math.floor(k/n);
@@ -64,11 +77,17 @@ function orderedBenchmark(nodes,edges,groupOf){
         runs.push({hidden:truth.size,degreeRecall:hit(result.degree,truth,truth.size),
             pathRecall:hit(result.paths,truth,truth.size),pathCoverage:covered,
             directionWin:oriented?wins/oriented:null,directionTie:oriented?ties/oriented:null,
-            visits:result.visits,ms});
+            degreeCoverage:support(result.degree),zeroOut,zeroIn,
+            directCoverage:support(stitched.direct),internalCoverage:support(stitched.internal),
+            directRecall:hit(stitched.direct,truth,truth.size),
+            normalizedRecall:hit(normalized,truth,truth.size),
+            internalRecall:hit(stitched.internal,truth,truth.size),
+            stitchVisits:stitched.visits,stitchMs,visits:result.visits,ms});
     }
     return {nodes:nodes.length,edges:edges.length,regions:n,visibleBeforeMask:all.size,
-        ...Object.fromEntries(['hidden','degreeRecall','pathRecall','pathCoverage','directionWin','directionTie','visits']
-            .map(k=>[k,average(runs.map(r=>r[k]).filter(x=>x!==null))])),p95ms:percentile(runs.map(r=>r.ms),.95)};
+        ...Object.fromEntries(['hidden','degreeRecall','pathRecall','pathCoverage','directionWin','directionTie','visits','degreeCoverage','zeroOut','zeroIn','directCoverage','internalCoverage',
+            'directRecall','normalizedRecall','internalRecall','stitchVisits']
+            .map(k=>[k,average(runs.map(r=>r[k]).filter(x=>x!==null))])),p95ms:percentile(runs.map(r=>r.ms),.95),stitchP95ms:percentile(runs.map(r=>r.stitchMs),.95)};
 }
 const modules=new Map(phys.nodes.map(([id,,module])=>[id,module]));
 const positions=new Map(mmNodes.map((id,i)=>[id,i]));

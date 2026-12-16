@@ -134,3 +134,20 @@ Physlib 另做 128 次整点遮盖、有下游锚点的比较：前提 Recall@10
 - [LeanGraph 公共导出](https://huggingface.co/datasets/uw-math-ai/math-graph)，Physlib ID 4dab475e-fc9f-4f8c-8370-5a33d10b610d，下载 API 的 formal_dependency/train/0–2.parquet 和 statement_formal/train/0.parquet，按 extract-physlib-proof.py 中的文件名保存。SHA-256 依次为 741b57f398b4bff5ceabe4a77a044cd3ea7e2404bc918c68f1ac7a73d5568291、754fc5978032652e8f18aedf12944a8e0831bfa68359877c0495993bb8061a42、aa8da6e8a093a5cce82272693a3117d59b1bfcee2e52a12854d1e20503b5fe65、f091bcea9497745d5dbee891311e1c3cfa3d7e2e312008e5208eb37dae804191。无已确认的上游 Physlib commit；仅固定这些文件。DuckDB 1.4.4：`python "Test Scripts/extract-physlib-proof.py" /path/to/parquets > physlib-proof.json`，导出文件 SHA-256 be4fa06df98e38fa4d9c86d178c2aacaf742e1e6fd0104ede1b23a19b1cbdc14。
 - Metamath 沿用 10 的固定版本；[MPTP2078](https://github.com/JUrban/MPTP2078/tree/9bb6fd1d66f22f78a6b90bcaaf1e203ec30aa23c) 使用 bushy，不用 chainy。`node "Test Scripts/benchmark-region-forecast.mjs" physlib-proof.json /path/to/set.mm /path/to/MPTP2078`。58 项测试通过，既有合成 SQLite CLI/MCP 冒烟通过；预测仍未接入生产 MCP。
 - 下一轮采用留出验证比较度数校正与路径证据的结合，在固定终测之外调整；引入匹配遮盖的无目标对照，分别评估候选覆盖和排序。区域内部性质、无锚点缺失节点、自动分区、跨关系类型排序仍未完成。
+
+## 研究原型 12 · 区域路径要能在原始节点上接起来
+
+区域层的 A→B 和 B→C 可能分别接到 B 的不同节点，不能证明原图存在贯通路径。新增有预算的节点见证：对 B 内每个节点 v，记 a(v) 为 A→v 条数，b(v) 为 v→C 条数，直接拼接证据为 sum_v a(v)b(v)。另记区域内有向 u→v 接起两段的三步证据，独立计数而不把它们合并。在同一粗图的四节点正反对照上，区分直接拼接、完全断开和经区内有向边拼接，反向区内边不计。代码对每个中间节点只存非空的邻区计数，遍历到预算上限即返回 limited，不把截断当成没有证据。直接拼接、区内拼接都是对可见已有关联的统计，不是建议新增直接知识边的充要条件。
+
+复用 11 的固定掩码以诊断而非终测；每折同一 K。排序器看不到被删区域对或被删的原始边。以下是跨五折均值（%）：
+
+| 数据/尺度 | 度候选覆盖 | 粗路径候选覆盖 | 直接拼接候选覆盖 | 度数 Recall@K | 粗两步 Recall@K | 拼接原始计数 Recall@K | 拼接除以出入度乘积 Recall@K | 区内一跳拼接 Recall@K |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Physlib 粗模块 | 70.0 | 60.0 | 20.0 | 10.0 | 0.0 | 20.0 | 20.0 | 20.0 |
+| Physlib 子模块 | 91.1 | 55.6 | 41.1 | 6.7 | 20.0 | 39.8 | 41.1 | 25.0 |
+| Metamath 声明区块 | 98.3 | 94.4 | 86.1 | 57.6 | 43.4 | 82.7 | 80.2 | 80.1 |
+| Mizar 文章 | 93.8 | 70.0 | 45.0 | 13.8 | 6.3 | 25.0 | 13.8 | 19.2 |
+
+拼接原始计数在这四个固定设置的排序都改善，但候选覆盖比区域两步更低；这不是新来源或独立终测的泛化证据，尤其粗 Physlib 每折只有两对。度候选缺失来自遮盖后来源零出度或目标零入度；4 组中分别有 30.0%、8.9%、1.7%、6.3% 的正例因此排不进任何当前候选。拼接诊断本次每折约 8 千至 160 万次访问，最大图的评分耗时在五次不同掩码里最高约 584 ms，不含图载入和掩码；明显比只算区域矩阵贵。后续在不同掩码族/新来源检验固定方法，分开轻量候选生成和昂贵见证复核，并专门检查零度边界，不把它默认为否定。
+
+复现：沿用 11 数据和 `node "Test Scripts/benchmark-region-forecast.mjs" physlib-proof.json /path/to/set.mm /path/to/MPTP2078`；60 项 Node 测试与现有合成 SQLite CLI/MCP 冒烟通过。新实验没有调用模型、没有读取数理文本、没有接入生产 MCP。

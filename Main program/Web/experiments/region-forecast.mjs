@@ -33,3 +33,54 @@ export function scoreRegionPairs(size, visible, {maxVisits=2_000_000}={}) {
     }
     return {status:'evaluated',visits,paths,degree};
 }
+
+// Keep witnesses at the node level. For each middle node store only counts
+// by neighboring region, so combinatorial work is on distinct region pairs.
+export function stitchRegionPairs(size,groups,edges,{maxVisits=10_000_000}={}) {
+    if(!Number.isInteger(size)||size<2||size>512||!Array.isArray(groups)||groups.length>1_000_000||
+        groups.some(x=>!Number.isInteger(x)||x<0||x>=size)||!Array.isArray(edges)||
+        !Number.isSafeInteger(maxVisits)||maxVisits<1||maxVisits>20_000_000)
+        throw Error('Invalid stitch search shape');
+    const inbound=new Array(groups.length),outbound=new Array(groups.length);
+    const known=new Set(),within=[],direct=new Map(),internal=new Map();
+    let visits=0;
+    const spend=()=>visits<maxVisits&&(++visits,true);
+    const limited=()=>({status:'limited',visits,direct:new Map(),internal:new Map()});
+    function increment(index,node,region){
+        const row=index[node]??(index[node]=new Map());
+        row.set(region,(row.get(region)??0)+1);
+    }
+    for(const edge of edges){
+        if(!spend()) return limited();
+        const [from,to]=edge, a=groups[from],b=groups[to];
+        if(!Number.isInteger(from)||!Number.isInteger(to)||a===undefined||b===undefined)
+            throw Error('Invalid stitch endpoint');
+        if(a===b){
+            if(from!==to) within.push(edge);
+        } else {
+            known.add(a*size+b);
+            increment(inbound,to,a);
+            increment(outbound,from,b);
+        }
+    }
+    function join(first,second,scores){
+        if(!first||!second) return true;
+        for(const [i,a] of first) for(const [k,b] of second){
+            if(!spend()) return false;
+            const pair=i*size+k;
+            if(i!==k&&!known.has(pair)){
+                const total=(scores.get(pair)??0)+a*b;
+                if(!Number.isSafeInteger(total)) throw Error('Stitch count overflow');
+                scores.set(pair,total);
+            }
+        }
+        return true;
+    }
+    for(let v=0;v<groups.length;v++){
+        if(!spend()||!join(inbound[v],outbound[v],direct)) return limited();
+    }
+    for(const [a,b] of within){
+        if(!spend()||!join(inbound[a],outbound[b],internal)) return limited();
+    }
+    return {status:'evaluated',visits,direct,internal};
+}

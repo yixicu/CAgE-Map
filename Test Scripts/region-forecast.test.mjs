@@ -29,3 +29,22 @@ test('Mizar adapter uses named theorem premises, not all formulas or self refere
     ].join('\n'),'t3_sample'),['t2_sample']);
     assert.throws(()=>parseBushyPremises('fof(t2_sample, conjecture, x).','t3_sample'),/conjecture/);
 });
+
+test('identical regional counts distinguish no connection, common middle and internal directed stitch',async()=>{
+    const {stitchRegionPairs}=await import('../Main program/Web/experiments/region-forecast.mjs');
+    const groups=[0,1,1,2], key=2, size=3;
+    const agree=stitchRegionPairs(size,groups,[[0,1],[1,3]]);
+    const separate=stitchRegionPairs(size,groups,[[0,1],[2,3]]);
+    const inside=stitchRegionPairs(size,groups,[[0,1],[2,3],[1,2]]);
+    const backwards=stitchRegionPairs(size,groups,[[0,1],[2,3],[2,1]]);
+    assert.deepEqual([agree,separate,inside,backwards].map(x=>[x.direct.get(key)??0,x.internal.get(key)??0]),
+        [[1,0],[0,0],[0,1],[0,0]]);
+});
+
+test('bounded stitch search suppresses observed pairs and refuses an incomplete result',async()=>{
+    const {stitchRegionPairs}=await import('../Main program/Web/experiments/region-forecast.mjs');
+    const args=[3,[0,1,2],[[0,1],[1,2],[0,2]]];
+    assert.equal(stitchRegionPairs(...args).direct.has(2),false);
+    assert.deepEqual(stitchRegionPairs(...args,{maxVisits:1}),
+        {status:'limited',visits:1,direct:new Map(),internal:new Map()});
+});

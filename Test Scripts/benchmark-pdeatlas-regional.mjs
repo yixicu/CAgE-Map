@@ -108,7 +108,7 @@ function runMasks(groups,fine,edges) {
   return {regions:new Set(groups).size,masks:masks.size,minErased,maxErased,metrics};
 }
 
-function readCards(root) {
+export function readCards(root) {
   const names=chapters.map(chapter=>'Blueprint/Chapters/'+chapter+'.lean');
   const found=new Map();
   const get=name=> {

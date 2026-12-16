@@ -3,10 +3,11 @@ import {readFileSync} from 'node:fs';
 import {performance} from 'node:perf_hooks';
 import {extractProofDependencies,maskBridge,predictSupport} from './metamath-corpus.mjs';
 import {readMizar} from './mizar-corpus.mjs';
-import {scoreRegionPairs,stitchRegionPairs} from '../Main program/Web/experiments/region-forecast.mjs';
+import {scoreRegionPairs,stitchRegionPairs,shortlistRegionPairs,verifyRegionShortlist} from '../Main program/Web/experiments/region-forecast.mjs';
 
 const sha=x=>createHash('sha256').update(x).digest('hex');
-const [physPath,mmPath,mizarDir]=process.argv.slice(2);
+const fresh=process.argv.includes('--fresh');
+const [physPath,mmPath,mizarDir]=process.argv.slice(2).filter(x=>x!=='--fresh');
 if(!physPath||!mmPath) throw Error('Usage: node benchmark-region-forecast.mjs physlib.json set.mm');
 const physBytes=readFileSync(physPath), mmBytes=readFileSync(mmPath);
 const phys=JSON.parse(physBytes);
@@ -45,9 +46,18 @@ function orderedBenchmark(nodes,edges,groupOf){
         all.set(k,(all.get(k)??0)+1);
     }
     const eligible=[...all].filter(([,n])=>n>=2).map(([k])=>k);
+    const foldSize=Math.max(1,Math.floor(eligible.length/10));
+    const prior=Array.from({length:5},(_,seed)=>stable(eligible,'ordered-v1:'+seed).slice(0,foldSize));
+    const previous=new Set(prior.flat());
+    const reserved=stable(eligible.filter(k=>!previous.has(k)),'ordered-unseen-v2');
+    const masks=fresh
+        ? Array.from({length:Math.min(5,Math.floor(reserved.length/foldSize))},
+            (_,i)=>reserved.slice(i*foldSize,(i+1)*foldSize))
+        : prior;
+    if(!masks.length) throw Error('No fresh folds');
     const runs=[];
-    for(let seed=0;seed<5;seed++){
-        const truth=new Set(stable(eligible,'ordered-v1:'+seed).slice(0,Math.max(1,Math.floor(eligible.length/10))));
+    for(const mask of masks){
+        const truth=new Set(mask);
         if(!truth.size) throw Error('No eligible pairs');
         const visible=[...all].filter(([k])=>!truth.has(k)).map(([k,w])=>[Math.floor(k/n),k%n,w]);
         const start=performance.now();
@@ -74,7 +84,30 @@ function orderedBenchmark(nodes,edges,groupOf){
             wins+=Number(a>b);ties+=Number(a===b);
         }
         const covered=[...truth].filter(k=>result.paths.has(k)).length/truth.size;
-        runs.push({hidden:truth.size,degreeRecall:hit(result.degree,truth,truth.size),
+        const t1=performance.now();
+        const fullDirect=stitchRegionPairs(n,nodeRegions,visibleRaw,{includeInternal:false});
+        const fullDirectMs=performance.now()-t1;
+        if(fullDirect.status!=='evaluated'||fullDirect.direct.size!==stitched.direct.size||
+            [...stitched.direct].some(([k,w])=>fullDirect.direct.get(k)!==w))
+            throw Error('Direct-only verification diverged from exact counts');
+        const shortlists=[64,256].map(cap=>{
+            const t0=performance.now(),selected=shortlistRegionPairs(result,cap);
+            const selectedResult=verifyRegionShortlist(n,nodeRegions,visibleRaw,selected);
+            const elapsed=performance.now()-t0;
+            const restriction=new Map([...stitched.direct].filter(([k])=>selected.has(k)));
+            if(selectedResult.status!=='evaluated'||selectedResult.direct.size!==restriction.size||
+                [...restriction].some(([k,w])=>selectedResult.direct.get(k)!==w))
+                throw Error('Sparse shortlist diverged from exact counts');
+            const forecast=new Map(selectedResult.direct);
+            // Outdegree×indegree backfill is marked as prior, not stitch evidence.
+            // Evidence ranks first; among prior-only candidates the degree score remains monotone.
+            for(const k of selected) if(!forecast.has(k))
+                forecast.set(k,result.degree.get(k)/(1+result.degree.get(k))*.5);
+            return {cap,size:selected.size,coverage:[...truth].filter(k=>selected.has(k)).length/truth.size,
+                recall:hit(forecast,truth,truth.size),verifiedRecall:hit(selectedResult.direct,truth,truth.size),
+                visits:selectedResult.visits,ms:elapsed};
+        });
+        runs.push({shortlists,fullDirectMs,fullDirectVisits:fullDirect.visits,hidden:truth.size,degreeRecall:hit(result.degree,truth,truth.size),
             pathRecall:hit(result.paths,truth,truth.size),pathCoverage:covered,
             directionWin:oriented?wins/oriented:null,directionTie:oriented?ties/oriented:null,
             degreeCoverage:support(result.degree),zeroOut,zeroIn,
@@ -85,9 +118,15 @@ function orderedBenchmark(nodes,edges,groupOf){
             stitchVisits:stitched.visits,stitchMs,visits:result.visits,ms});
     }
     return {nodes:nodes.length,edges:edges.length,regions:n,visibleBeforeMask:all.size,
+        folds:masks.length,distinctMasked:new Set(masks.flat()).size,
+        shortlist:[0,1].map(i=>{
+            const rows=runs.map(r=>r.shortlists[i]);
+            return {cap:rows[0].cap,...Object.fromEntries(['size','coverage','recall','verifiedRecall','visits']
+                .map(k=>[k,average(rows.map(r=>r[k]))])),p95ms:percentile(rows.map(r=>r.ms),.95)};
+        }),
         ...Object.fromEntries(['hidden','degreeRecall','pathRecall','pathCoverage','directionWin','directionTie','visits','degreeCoverage','zeroOut','zeroIn','directCoverage','internalCoverage',
-            'directRecall','normalizedRecall','internalRecall','stitchVisits']
-            .map(k=>[k,average(runs.map(r=>r[k]).filter(x=>x!==null))])),p95ms:percentile(runs.map(r=>r.ms),.95),stitchP95ms:percentile(runs.map(r=>r.stitchMs),.95)};
+            'directRecall','normalizedRecall','internalRecall','stitchVisits','fullDirectVisits']
+            .map(k=>[k,average(runs.map(r=>r[k]).filter(x=>x!==null))])),p95ms:percentile(runs.map(r=>r.ms),.95),stitchP95ms:percentile(runs.map(r=>r.stitchMs),.95),fullDirectP95ms:percentile(runs.map(r=>r.fullDirectMs),.95)};
 }
 const modules=new Map(phys.nodes.map(([id,,module])=>[id,module]));
 const positions=new Map(mmNodes.map((id,i)=>[id,i]));
@@ -115,6 +154,6 @@ const anchors=hidden.map(id=>{
         coverage:Number(out.paths.size>0),candidateRecall:[...truth].filter(id=>out.paths.has(id)).length/truth.size,
         visits:out.visits,ms};
 });
-console.log(JSON.stringify({sha256:{physlib:sha(physBytes),metamath:sha(mmBytes)},macros,
+console.log(JSON.stringify({split:fresh?'ordered-unseen-v2':'ordered-v1',sha256:{physlib:sha(physBytes),metamath:sha(mmBytes)},macros,
     physlibAnchored:{examples:anchors.length,...Object.fromEntries(['degree','twoHop','coverage','candidateRecall','visits']
         .map(k=>[k,average(anchors.map(r=>r[k]))])),p95ms:percentile(anchors.map(r=>r.ms),.95)}},null,2));

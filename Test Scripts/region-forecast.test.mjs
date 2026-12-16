@@ -48,3 +48,28 @@ test('bounded stitch search suppresses observed pairs and refuses an incomplete 
     assert.deepEqual(stitchRegionPairs(...args,{maxVisits:1}),
         {status:'limited',visits:1,direct:new Map(),internal:new Map()});
 });
+
+test('shortlisting preserves ties without using region IDs to fill the cap',async()=>{
+    const {shortlistRegionPairs}=await import('../Main program/Web/experiments/region-forecast.mjs');
+    const scores={degree:new Map([[1,10],[2,8],[3,8],[4,2]]),paths:new Map([[4,1]])};
+    assert.deepEqual([...shortlistRegionPairs(scores,3)].sort(),[1,4]);
+    assert.deepEqual([...shortlistRegionPairs(scores,4)].sort(),[1,2,3,4]);
+});
+
+test('shortlist verification is exact for selected pairs and does not label unselected pairs',async()=>{
+    const {stitchRegionPairs,verifyRegionShortlist}=await import('../Main program/Web/experiments/region-forecast.mjs');
+    let seed=8;
+    for(let run=0;run<48;run++){
+        const n=15,size=5,groups=Array.from({length:n},(_,i)=>i%size),edges=[];
+        for(let i=0;i<n;i++) for(let j=i+1;j<n;j++){
+            seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+            if((seed>>>24)<64) edges.push([i,j]);
+        }
+        const selected=new Set([1,2,3,8,9,14,16,20]);
+        const full=stitchRegionPairs(size,groups,edges);
+        const fast=verifyRegionShortlist(size,groups,edges,selected);
+        assert.equal(fast.status,'evaluated');
+        assert.deepEqual(fast.direct,new Map([...full.direct].filter(([k])=>selected.has(k))));
+    }
+    assert.equal(verifyRegionShortlist(3,[0,1,2],[[0,1],[1,2]],new Set([2]),{maxVisits:1}).status,'limited');
+});

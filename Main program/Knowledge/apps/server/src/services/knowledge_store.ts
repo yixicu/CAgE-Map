@@ -10,13 +10,14 @@ import { currentNodes, storedNodes } from "./knowledge_queries.js";
 import { locateKnowledge, requireScale, type ScaleRecipe, type View } from "./knowledge_discovery.js";
 export { locateKnowledge, searchKnowledgeByScale, discoverKnowledgeScales, readScaleProposal, readAdoptedScale } from "./knowledge_discovery.js";
 export { inspectKnowledgeParameters, readKnowledgeOrganization, searchOrganizedKnowledge, exploreKnowledgeMacro } from "./knowledge_discovery.js";
-export { readKnowledgeGraph, readKnowledgeLogic, readKnowledgeNavigation, searchKnowledge } from "./knowledge_queries.js";
+export { readKnowledgeGraph, readKnowledgeMap, readKnowledgeLogic, readKnowledgeNavigation, searchKnowledge } from "./knowledge_queries.js";
 
 interface NodeInput {
     id: string;
     title: string;
     markdown: string;
     facets: Record<string, readonly string[]>;
+    newTags?: readonly string[];
     statements?: readonly (Omit<Profile, "node"> & { id: string; anchor: string; balance?: Balance })[];
 }
 
@@ -44,6 +45,7 @@ type Command =
     | { action:"propose-removal"; type:RemovalType; id:string; version:number; reason:string }
     | { action:"decide-edit"; proposal:number; accept:boolean }
     | { action:"review-selected"; items: ReviewItem[]; accept:boolean }
+    | { action:"review-tags"; items:{value:string;stamp:string}[]; accept:boolean }
     | { action:"propose-scale"; id:string; recipe:ScaleRecipe; fingerprint:string; reason:string }
     | { action: "review"; decisions: readonly {
         kind: "node" | "assertion" | "support" | "scale"; id: string; version: number; status: "verified" | "rejected" | "revoked"
@@ -75,6 +77,11 @@ export function initializeKnowledgeStore() {
         CREATE TABLE IF NOT EXISTS kg_term_changes (
             batch INTEGER PRIMARY KEY, facet TEXT NOT NULL, previous TEXT NOT NULL, value TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS kg_tag_requests (
+            node TEXT NOT NULL, value TEXT NOT NULL, batch INTEGER NOT NULL, decision INTEGER, outcome TEXT,
+            PRIMARY KEY(node,value)
+        );
+        CREATE INDEX IF NOT EXISTS kg_open_tags ON kg_tag_requests(value,node) WHERE decision IS NULL;
         INSERT OR IGNORE INTO kg_terms SELECT CASE f.facet WHEN 'secondaryFields' THEN 'field' ELSE f.facet END,f.value FROM kg_facets f
             JOIN kg_nodes n ON f.node=n.id WHERE n.status='verified' AND f.facet IN ('field','secondaryFields','kind','tags');
         INSERT OR IGNORE INTO kg_terms VALUES('field','Unfiled'),('kind','Note');
@@ -108,6 +115,8 @@ export function initializeKnowledgeStore() {
         );
         CREATE INDEX IF NOT EXISTS kg_outgoing ON kg_assertions(subject,predicate);
         CREATE INDEX IF NOT EXISTS kg_incoming ON kg_assertions(object,predicate);
+        CREATE INDEX IF NOT EXISTS kg_pending_nodes ON kg_nodes(batch,id) WHERE status='pending';
+        CREATE INDEX IF NOT EXISTS kg_pending_links ON kg_assertions(batch,id) WHERE status='pending';
         CREATE TABLE IF NOT EXISTS kg_batches (
             batch INTEGER PRIMARY KEY, actor TEXT NOT NULL, origin TEXT NOT NULL, channel TEXT NOT NULL,
             createdAt TEXT NOT NULL, requestId TEXT NOT NULL, digest TEXT NOT NULL, UNIQUE(actor,requestId)
@@ -126,6 +135,7 @@ export function initializeKnowledgeStore() {
             priorFacets TEXT NOT NULL, proposal TEXT, decision INTEGER, revisionId TEXT
         );
         CREATE INDEX IF NOT EXISTS kg_edits_by_node ON kg_edits(node,version);
+        CREATE INDEX IF NOT EXISTS kg_pending_edits ON kg_edits(batch,node) WHERE decision IS NULL;
         CREATE INDEX IF NOT EXISTS kg_edits_by_decision ON kg_edits(decision) WHERE revisionId IS NOT NULL;
     `));
 }
@@ -135,6 +145,17 @@ function requireCurrent(id:string, visible?:ReadonlySet<string>) {
     if (!noteId || (visible && !visible.has(noteId))) {
         throw new Error("Missing, protected or changed evidence");
     }
+}
+
+// One pass over links, between note edits in the same transaction. Sharing
+// endpoints is common in batches. Never share this check between requests.
+function checkEndpoints(visible?:ReadonlySet<string>) {
+    const seen=new Set<string>();
+    return (id:string)=>{
+        if (seen.has(id)) return;
+        requireCurrent(id,visible);
+        seen.add(id);
+    };
 }
 
 function requireStatement(versionId:string, visible?:ReadonlySet<string>) {
@@ -169,6 +190,12 @@ function addBatch(command: Extract<Command, { action: "add" }>, batch: number, v
             [input.id, note.noteId, revision.revisionId, note.blobId, batch]);
         scope?.add(note.noteId);
         insertFacets(input);
+        // A proposed tag must never reach registerTerms through approval of its node.
+        for(const value of input.newTags??[]){
+            if(!value||value!==value.trim()||value.length>64||/[\u0000-\u001f]/.test(value)||input.facets.tags?.includes(value))
+                throw new Error("Invalid term");
+            db.execute("INSERT INTO kg_tag_requests(node,value,batch) VALUES(?,?,?)",[input.id,value,batch]);
+        }
         for (const s of input.statements ?? []) {
             if (!s.id.trim() || !s.anchor.trim() || !input.markdown.includes(s.anchor)
                 || input.markdown.indexOf(s.anchor) !== input.markdown.lastIndexOf(s.anchor)) throw new Error("Invalid statement anchor");
@@ -195,12 +222,13 @@ function addBatch(command: Extract<Command, { action: "add" }>, batch: number, v
             db.execute("INSERT INTO kg_inputs VALUES(?,?,?)", [support.id, slot, versionId]);
         });
     }
+    const check=checkEndpoints(scope);
     for (const a of command.assertions) {
         if (!a.id || !a.predicate || !a.basis.trim() || !Number.isFinite(a.weight) || a.weight < 0
             || !Number.isFinite(a.confidence) || a.confidence < 0 || a.confidence > 1
             || evaluate(a.conditions) === "conflict") throw new Error("Invalid assertion");
-        requireCurrent(a.subject,scope);
-        requireCurrent(a.object,scope);
+        check(a.subject);
+        check(a.object);
         db.execute(`INSERT INTO kg_assertions(id,subject,predicate,object,basis,conditions,weight,confidence,batch)
                     VALUES(?,?,?,?,?,?,?,?,?)`,
             [a.id, a.subject, a.predicate, a.object, a.basis, JSON.stringify(a.conditions), a.weight, a.confidence, batch]);
@@ -219,6 +247,53 @@ function registerTerms(node:string) {
         FROM kg_facets WHERE node=? AND facet IN ('field','secondaryFields','kind','tags')`,[node]);
 }
 
+export const openTags=`FROM kg_tag_requests t JOIN (${currentNodes}) n ON n.id=t.node
+    JOIN kg_batches b ON b.batch=t.batch
+    WHERE t.decision IS NULL AND n.status IN ('pending','verified')`;
+
+// A reviewer signs off on the exact set of recipients, including their versions.
+// Adding another draft with the same tag invalidates an older confirmation.
+export function pendingTags(actor?:string,visible?:ReadonlySet<string>) {
+    type Target={id:string;title:string;version:number;batch:number};
+    const rows=getSql().getRows<Target & {value:string;noteId:string}>(
+        `SELECT t.value,t.batch,n.id,n.title,n.version,n.noteId ${openTags}
+         ${actor===undefined?"":"AND b.actor=?"} ORDER BY t.value,t.node`,actor===undefined?[]:[actor]);
+    const groups=new Map<string,Target[]>();
+    for(const {value,noteId,...target} of rows){
+        if(visible&&!visible.has(noteId))continue;
+        if(!groups.has(value))groups.set(value,[]);
+        groups.get(value)!.push(target);
+    }
+    return [...groups].map(([value,targets])=>({type:"tag" as const,origin:"ai",value,targets,
+        stamp:createHash("sha256").update(JSON.stringify([value,targets])).digest("hex")}));
+}
+
+function decideTags(command:Extract<Command,{action:"review-tags"}>,batch:number,visible?:ReadonlySet<string>) {
+    const db=getSql(),{items,accept}=command;
+    const queue=new Map(pendingTags(undefined,visible).map(r=>[r.value,r]));
+    if(!items.length||typeof accept!=="boolean")throw new Error("Invalid selection");
+    const pairs=JSON.stringify(items.flatMap(({value,stamp})=>{
+        const row=queue.get(value);
+        if(!row||row.stamp!==stamp)throw new Error("Review conflict");
+        queue.delete(value);
+        return row.targets.map(({id})=>[id,value]);
+    }));
+    const chosen="SELECT value->>0 AS node,value->>1 AS tag FROM json_each(?)";
+    if(accept){
+        db.execute("INSERT OR IGNORE INTO kg_terms SELECT 'tags',tag FROM ("+chosen+")",[pairs]);
+        // One metadata revision per published node. A draft can still be approved at its original version.
+        db.execute(`UPDATE kg_nodes SET version=version+1 WHERE status='verified' AND id IN
+            (SELECT c.node FROM (${chosen}) c WHERE NOT EXISTS
+             (SELECT 1 FROM kg_facets f WHERE f.node=c.node AND f.facet='tags' AND f.value=c.tag))`,[pairs]);
+        db.execute("INSERT OR IGNORE INTO kg_facets SELECT node,'tags',tag FROM ("+chosen+")",[pairs]);
+        if(db.getRowOrNull(`SELECT 1 FROM kg_facets WHERE facet='tags' AND node IN
+            (SELECT node FROM (${chosen})) GROUP BY node HAVING count(*)>40 LIMIT 1`,[pairs]))
+            throw new Error("Too many tags");
+    }
+    db.execute(`UPDATE kg_tag_requests SET decision=?,outcome=? WHERE decision IS NULL
+        AND (node,value) IN (${chosen})`,[batch,accept?"approved":"rejected",pairs]);
+}
+
 // Term edits affect active metadata only. Text evidence and assertion reviews stay intact.
 function updateTerm(command:Extract<Command,{action:"term"}>,batch:number,visible?:ReadonlySet<string>) {
     const {facet,previous,value}=command;
@@ -231,6 +306,8 @@ function updateTerm(command:Extract<Command,{action:"term"}>,batch:number,visibl
     }
     if (previous) {
         if ((facet==="field"&&previous==="Unfiled")||(facet==="kind"&&previous==="Note")) throw new Error("Default term");
+        if (facet==="tags" && db.getRowOrNull(`SELECT 1 ${openTags} AND t.value=? LIMIT 1`,[previous]))
+            throw new Error("Resolve pending proposals first");
         const other=facet==="field"?"secondaryFields":facet;
         const subjects=db.getRows<{id:string;noteId:string;status:string}>(`SELECT n.id,n.noteId,n.status FROM kg_nodes n
             JOIN kg_facets f ON n.id=f.node WHERE f.facet IN (?,?) AND f.value=? AND n.status IN ('verified','pending','trashed')`,[facet,other,previous]);
@@ -298,6 +375,7 @@ function changeTrash(command:Extract<Command,{action:"trash"|"restore"|"purge"}>
             OR (type='removeLink' AND id IN (SELECT id FROM kg_assertions WHERE subject=? OR object=?))`,[id,id,id]);
         db.execute("DELETE FROM kg_assertions WHERE subject=? OR object=?",[id,id]);
         db.execute("DELETE FROM kg_facets WHERE node=?",[id]);
+        db.execute("DELETE FROM kg_tag_requests WHERE node=?",[id]);
         db.execute("DELETE FROM kg_edits WHERE node=?",[id]);
         note.deleteNote();
     }
@@ -368,6 +446,7 @@ function editNode(command: Extract<Command,{action:"revise"|"decide-edit"}>, bat
 
 function reviewBatch(command: Extract<Command, { action: "review" }>, batch: number, visible?:ReadonlySet<string>) {
     const db = getSql();
+    const check=checkEndpoints(visible);
     // Validate any adoption against the final evidence in this same transaction.
     const decisions = [...command.decisions].sort((a,b)=>Number(a.kind==="scale")-Number(b.kind==="scale"));
     for (const decision of decisions) {
@@ -390,8 +469,8 @@ function reviewBatch(command: Extract<Command, { action: "review" }>, batch: num
                 for (const dep of deps) requireStatement(dep.versionId,visible);
             } else {
                 const edge = db.getRow<{ subject: string; object: string }>("SELECT subject,object FROM kg_assertions WHERE id=?", [id]);
-                requireCurrent(edge.subject,visible);
-                requireCurrent(edge.object,visible);
+                check(edge.subject);
+                check(edge.object);
             }
         }
         const table = {node:"kg_nodes",support:"kg_supports",assertion:"kg_assertions",scale:"kg_scales"}[kind];
@@ -400,6 +479,8 @@ function reviewBatch(command: Extract<Command, { action: "review" }>, batch: num
             [status, id, version, from]);
         if (updated.changes !== 1) throw new Error("Review conflict");
         if (kind==="node" && status==="verified") registerTerms(id);
+        if (kind==="node" && status!=="verified")
+            db.execute("UPDATE kg_tag_requests SET decision=?,outcome='superseded' WHERE node=? AND decision IS NULL",[batch,id]);
         db.execute("INSERT INTO kg_reviews VALUES(?,?,?,?,?)", [batch, kind, id, version + 1, status]);
     }
 }
@@ -501,7 +582,7 @@ function reviewSelected(command: Extract<Command,{action:"review-selected"}>, ba
 export function changeKnowledge(principal: Principal, requestId: string, command: Command, visible?:ReadonlySet<string>) {
     if (!principal.actor || !requestId || !principal.channel) throw new Error("Missing request identity");
     const review = principal.canReview && principal.origin==="human";
-    if (!review && (["fields","trash","restore","purge"].includes(command.action) || command.action==="term" || command.action==="review" || command.action==="review-selected" || command.action==="decide-edit" || (command.action==="add" && command.publish))) {
+    if (!review && (["fields","trash","restore","purge","review-tags"].includes(command.action) || command.action==="term" || command.action==="review" || command.action==="review-selected" || command.action==="decide-edit" || (command.action==="add" && command.publish))) {
         throw new Error("Review denied");
     }
     const digest = createHash("sha256").update(JSON.stringify([principal.origin, principal.channel, command])).digest("hex");
@@ -532,6 +613,8 @@ export function changeKnowledge(principal: Principal, requestId: string, command
             if(db.getRowOrNull("SELECT 1 FROM kg_removals WHERE type=? AND id=? AND decision IS NULL",[type,id]))
                 throw new Error("Removal already pending");
             db.execute("INSERT INTO kg_removals(batch,type,id,version,reason) VALUES(?,?,?,?,?)",[batch,type,id,version,reason]);
+        } else if(command.action==="review-tags"){
+            decideTags(command,batch,visible);
         } else if (command.action==="review-selected") {
             writesNotes=command.accept&&command.items.some(r=>r.type==="edit");
             reviewSelected(command,batch,visible);

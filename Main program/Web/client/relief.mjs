@@ -1,3 +1,38 @@
+// Pure projection shared with the graph service. One vote per directed contact.
+// A member can appear on either side. Removing it loses all its votes at once.
+export function flowDirections(flows,edges){
+    const order=new Map();
+    for(const e of edges)if(!e.inherited&&e.verdict==='met'&&e.order)order.set(e.id,e.order);
+    const margins={};
+    const net=flows.map((flow,i)=>{
+        const members=flow.contacts.length>1&&flow.from!==flow.to?new Map():null;
+        let balance=0;
+        for(const c of flow.contacts){
+            let positive=false,negative=false;
+            for(const id of c.evidence){
+                const vote=order.get(id);
+                if(vote===1)positive=true;
+                if(vote===-1)negative=true;
+            }
+            if(positive===negative)continue;
+            const sign=positive?1:-1;
+            balance+=sign;
+            if(!members)continue;
+            members.set(c.subject,(members.get(c.subject)||0)+sign);
+            if(c.object!==c.subject)members.set(c.object,(members.get(c.object)||0)+sign);
+        }
+        if(members&&balance){
+            let loss=0;
+            for(const contribution of members.values()){
+                loss=Math.max(loss,contribution*Math.sign(balance));
+            }
+            margins[i]=Math.abs(balance)-loss;
+        }
+        return balance;
+    });
+    return {net,margins};
+}
+
 // Use a consistent member as a label, never the current selection.
 export function representatives(view,names) {
     const count=new Map();

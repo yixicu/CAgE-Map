@@ -11,6 +11,7 @@ import { prove } from '../Trilium/packages/trilium-core/src/services/knowledge/i
 import { validate } from './catalog.mjs';
 import { snapshot,planImport,databasePackage } from './exchange.mjs';
 import { example } from './sample.mjs';
+import { flowDirections } from './client/relief.mjs';
 
 const human={actor:'local-editor',origin:'human',channel:'web',canReview:true};
 const agent={actor:'local-agent',origin:'ai',channel:'local-tools',canReview:false};
@@ -164,22 +165,32 @@ function view(args) {
 }
 // Ordinary browsing should not materialize the whole library. Above the
 // interactive budget, disclose the local sampling frame in both clients.
-function windowFor(id,web=false,radius=3) {
+function windowFor(id,web,radius,range) {
     const cap=1200;
     const total=one("SELECT count(*) total FROM ("+currentNodes+") WHERE status='verified'").total;
-    if (total<=cap) return {total,local:false,visible:scope()};
+    if (total<=cap||range==='all') return {total,local:false,visible:scope()};
     const seed=one("SELECT id,noteId FROM ("+currentNodes+") WHERE status='verified' AND id=?",[id??''])
+        ??(web&&!id?one(`SELECT n.id,n.noteId FROM (${currentNodes}) n JOIN (
+            SELECT subject id,object peer FROM kg_assertions WHERE status='verified'
+            UNION SELECT object,subject FROM kg_assertions WHERE status='verified'
+        ) links ON links.id=n.id WHERE n.status='verified' GROUP BY n.id ORDER BY count(*) DESC,n.id LIMIT 1`):null)
         ??one("SELECT id,noteId FROM ("+currentNodes+") WHERE status='verified' ORDER BY id LIMIT 1");
     const visible=new Set([seed.noteId]);
     let front=[seed.id];
     const usable=web?"(a.status='verified' OR ("+inheritedWhere+"))":"a.status='verified'";
+    // A single hop can exceed the read window. Rank before LIMIT so IDs cannot crowd out the seed's field.
+    const priority=range==='near'?`COALESCE((SELECT max(CASE WHEN s.facet='field' AND c.facet='field' THEN 2 ELSE 1 END)
+        FROM kg_facets s JOIN kg_facets c ON c.value=s.value
+        WHERE s.node=? AND c.node=n.id AND s.facet IN ('field','secondaryFields')
+          AND c.facet IN ('field','secondaryFields')),0) DESC,count(*) DESC,`:'';
+
     for (let i=0;i<radius&&front.length&&visible.size<cap;i++) {
         const rows=all(`SELECT n.id,n.noteId FROM (
-            SELECT a.object id FROM json_each(?) f JOIN kg_assertions a ON a.subject=f.value WHERE `+usable+`
-            UNION SELECT a.subject FROM json_each(?) f JOIN kg_assertions a ON a.object=f.value WHERE `+usable+`) hops
+            SELECT a.object id,f.value FROM json_each(?) f JOIN kg_assertions a ON a.subject=f.value WHERE `+usable+`
+            UNION SELECT a.subject,f.value FROM json_each(?) f JOIN kg_assertions a ON a.object=f.value WHERE `+usable+`) hops
             JOIN (`+currentNodes+`) n ON n.id=hops.id WHERE n.status='verified'
-            AND n.noteId NOT IN (SELECT value FROM json_each(?)) ORDER BY n.id LIMIT ?`,
-            [JSON.stringify(front),JSON.stringify(front),JSON.stringify([...visible]),cap-visible.size]);
+            AND n.noteId NOT IN (SELECT value FROM json_each(?)) GROUP BY n.id ORDER BY ${priority}n.id LIMIT ?`,
+            [JSON.stringify(front),JSON.stringify(front),JSON.stringify([...visible]),...(priority?[seed.id]:[]),cap-visible.size]);
         front=rows.map(n=>n.id);
         rows.forEach(n=>visible.add(n.noteId));
     }
@@ -220,11 +231,12 @@ function companion(model) {
 function graph(args,web=false,discover=false) {
     const {given=[],predicateFilter,lens='whole',id,limit=6,radius=3,relief=false}=args;
     count(limit);
-    const {total,local,visible}=windowFor(id,web,count(radius,1,12));
-    const data=store.readKnowledgeGraph(visible);
+    const range=web&&!discover?(args.allNodes===true?'all':'near'):'analysis';
+    const {total,local,visible}=windowFor(id,web,count(radius,1,12),range);
+    const data=store.readKnowledgeMap(visible);
     const evaluate=context(given);
     const nodes=data.nodes.map(({id,title,facets,origin,version})=>({id,title,facets,origin,version}));
-    const graphic=[...data.assertions];
+    const graphic=data.assertions;
     if (web) {
         const ids=JSON.stringify(nodes.map(n=>n.id));
         const restored=all(`SELECT a.id,a.subject,a.object,a.conditions,a.predicate,b.origin
@@ -233,20 +245,27 @@ function graph(args,web=false,discover=false) {
               AND a.object IN (SELECT value FROM json_each(?)) AND `+inheritedWhere,[ids,ids]);
         for (const row of restored) graphic.push({...row,conditions:JSON.parse(row.conditions),inherited:true});
     }
-    const edges=graphic.filter(e=>!predicateFilter || predicateFilter.includes(e.predicate))
-        .map(fact=>{
-            const {id,subject,object,predicate,origin,conditions,inherited}=fact;
-            const verdict=evaluate(conditions);
-            // The layout follows prerequisites towards applications. Never reverse the stored arrow.
-            const order=web&&!inherited&&verdict==='met'?-(contactWeight(fact)?.direction||0):0;
-            return {id,subject,object,predicate,origin,inherited,verdict,...(order?{order}:{})};
-        });
-    const predicates=[...new Set(graphic.map(e=>e.predicate))];
-    const facts=[];
-    for (const {id,subject,object,predicate,weight,confidence,conditions} of data.assertions) {
-        if (subject!==object && (!predicateFilter||predicateFilter.includes(predicate)) && evaluate(conditions)==='met')
-            facts.push({id,subject,object,predicate,weight,confidence});
+    const drawing=web&&!discover;
+    const allowed=predicateFilter&&new Set(predicateFilter);
+    const types=new Set(),edges=[],facts=[];
+    let attached=false;
+    for (const fact of graphic) {
+        const {subject,object,predicate,weight,confidence,origin,conditions,inherited}=fact;
+        if (drawing) types.add(predicate);
+        if (allowed&&!allowed.has(predicate)) continue;
+        const verdict=evaluate(conditions);
+        const eligible=!inherited&&verdict==='met';
+        if (eligible&&subject!==object) {
+            facts.push({id:fact.id,subject,object,predicate,weight,confidence});
+            if (id===subject||id===object) attached=true;
+        }
+        if (drawing) {
+            // Follow prerequisites towards applications without reversing the stored arrow.
+            const order=eligible?-(contactWeight(fact)?.direction||0):0;
+            edges.push({id:fact.id,subject,object,predicate,origin,inherited,verdict,...(order?{order}:{})});
+        }
     }
+    const predicates=[...types];
     const snapshot=structure(lens,facts);
     const {model}=snapshot;
     if (discover) {
@@ -266,15 +285,28 @@ function graph(args,web=false,discover=false) {
     const extras=model.summary?{analysis:model.summary,peers:model.peers(id,limit)}:{};
     const rounds=[0,...model.rounds];
     if (web && (!rounds.includes(round)||!rounds.includes(destinationRound))) round=destinationRound=0;
-    const outline=web&&!round&&!destinationRound&&!id ? {groups:[],flows:[]} : model.preview(round,destinationRound);
+    // L0 contains exactly the endpoints of eligible non-self contacts. The drawing
+    // already has their individual edges, so no singleton groups need expanding.
+    const plain=web&&!round&&!destinationRound;
+    const outline=plain?{groups:[],flows:[]}:model.preview(round,destinationRound);
+    // Preview order is deterministic for an exact, authorized structural snapshot.
+    // Keep just the last same-scale projection, outside the inference model.
+    let directions;
+    if(web&&round&&round===destinationRound){
+        if(snapshot.directionRound!==round){
+            snapshot.directions=flowDirections(outline.flows,edges);
+            snapshot.directionRound=round;
+        }
+        directions=snapshot.directions;
+    }
     const focal=outline.groups.filter(g=>g.members.includes(id));
     let suggestions=[];
-    if (focal.length) {
+    if (plain?attached:focal.length) {
         const predicted=model.predict(round,id,destinationRound).forecast().suggestions(limit);
         suggestions=predicted.slice(0,limit).map(row=>({...row,tied:predicted.length>limit &&
             Math.abs(row.probability-predicted[limit].probability)<1e-12}));
     }
-    if (web) return {nodes,edges,predicates,rounds,round,destinationRound,lens,suggestions,total,local,...extras,
+    if (web) return {nodes,edges,predicates,rounds,round,destinationRound,lens,suggestions,total,local,directions,...extras,
         companion:relief===true&&!round&&!destinationRound?(snapshot.upper??=companion(model)??null):undefined,
         groups:round||destinationRound?outline.groups:[],flows:round||destinationRound?outline.flows:[]};
     check(nodes.some(n=>n.id===id),'Node unavailable');
@@ -318,21 +350,27 @@ function proposals(owner,{offset,limit},compact=false) {
         if(compact&&r.type==='removeNode')Object.assign(r,store.removalImpact(r.id));
         items.push(r);
     }
+    for(const r of store.pendingTags(owner.canReview?undefined:owner.actor))items.push(r);
     if(compact)return items;
     return {...page(items,offset,limit),total:items.length};
 }
 function vocabulary() {
-    const list={field:[],kind:[],tags:[]};
-    const rows=all(`SELECT t.facet,t.value,count(n.id) count,
-            count(n.id) FILTER (WHERE f.facet='field') primaryCount FROM kg_terms t
-        LEFT JOIN kg_facets f ON f.facet IN (t.facet,CASE WHEN t.facet='field' THEN 'secondaryFields' END) AND f.value=t.value
-        LEFT JOIN (`+currentNodes+`) n ON n.id=f.node AND n.status='verified'
-        GROUP BY t.facet,t.value ORDER BY count DESC,t.value COLLATE NOCASE`);
+    const list={field:[],kind:[],tags:[],predicates:[]};
+    // Filter visibility once, then group uses before joining the entire vocabulary.
+    // Keep zero-use terms and both roles of a field in the same row.
+    const rows=all(`WITH live AS MATERIALIZED (SELECT id FROM (${currentNodes}) WHERE status='verified'),
+        uses AS (
+            SELECT CASE f.facet WHEN 'secondaryFields' THEN 'field' ELSE f.facet END facet,f.value,
+                count(*) count,count(*) FILTER (WHERE f.facet='field') primaryCount
+            FROM live n JOIN kg_facets f ON f.node=n.id GROUP BY 1,2
+        )
+        SELECT t.facet,t.value,coalesce(u.count,0) count,coalesce(u.primaryCount,0) primaryCount
+        FROM kg_terms t LEFT JOIN uses u ON u.facet=t.facet AND u.value=t.value
+        UNION ALL
+        SELECT 'predicates',a.predicate,count(*),0 FROM kg_assertions a
+        JOIN live s ON s.id=a.subject JOIN live t ON t.id=a.object
+        WHERE a.status='verified' GROUP BY a.predicate ORDER BY 3 DESC,2 COLLATE NOCASE`);
     for (const {facet,value,count,primaryCount} of rows) list[facet].push(facet==='field'?{value,count,primaryCount}:{value,count});
-    list.predicates=all(`SELECT a.predicate value,count(*) count FROM kg_assertions a
-        JOIN (`+currentNodes+`) s ON s.id=a.subject AND s.status='verified'
-        JOIN (`+currentNodes+`) t ON t.id=a.object AND t.status='verified'
-        WHERE a.status='verified' GROUP BY a.predicate ORDER BY count DESC,a.predicate`);
     // Vocabulary defaults are virtual. Opening an empty library never creates facts or notes.
     const presets={
         kind:['Note','Definition','Theorem','Lemma','Proof','Application','Equation','Assumption','Method','Model','Example','Corollary','Conjecture'],
@@ -353,6 +391,11 @@ function prepare(name,args,owner) {
         text(markdown,4000000);
         check(tags.length<=40);
         const node={id,title:text(title,200),markdown,facets:{field:[text(field)],kind:[text(kind)],tags:[...new Set(tags.map(t=>text(t,64)))]}};
+        if(!owner.canReview&&args.newTags?.length){
+            const proposed=new Set(args.newTags.map(t=>text(t,64)));
+            node.newTags=[...proposed];
+            node.facets.tags=node.facets.tags.filter(t=>!proposed.has(t));
+        }
         if (args.secondaryFields) node.facets.secondaryFields=args.secondaryFields.map(x=>text(x));
         if (name==='revise') return {action:'revise',node,version:count(version,1,1e9)};
         add.nodes.push(node);
@@ -381,38 +424,55 @@ function remove({requestId,targetType,id,version,reason,dryRun},owner) {
     return {...target,batch,status:row?(row.outcome??'pending'):'unavailable',replayed:!!prior};
 }
 function write(name,args,owner,newTags=[]) {
-    const command=prepare(name,args,owner);
+    const many=name==='createMany';
+    if(many)check(!owner.canReview,'Invalid request');
+    const parts=many?args.nodes.map(n=>prepare('create',{...n,requestId:args.requestId},owner)):[prepare(name,args,owner)];
+    const command=many?{...parts[0],nodes:parts.flatMap(p=>p.nodes),assertions:parts.flatMap(p=>p.assertions)}:parts[0];
     const id=args.id;
     const prior=one('SELECT batch FROM kg_batches WHERE actor=? AND requestId=?',[owner.actor,args.requestId]);
     if (!prior||args.dryRun) {
-        const facets=name==='revise'?command.node.facets:command.nodes[0]?.facets;
-        if (facets) for (const [i,tag] of facets.tags.entries()) {
-            if (!newTags.includes(tag)&&!one("SELECT 1 FROM kg_terms WHERE facet='tags' AND value=?",[tag]))
-                throw Object.assign(Error('Unknown tag'),{field:'tags['+i+']'});
+        const notes=name==='revise'?[command.node]:command.nodes;
+        const requested=[...new Set(notes.flatMap(n=>n.facets.tags))];
+        const known=new Set(newTags);
+        if(requested.length)for(const row of all("SELECT value FROM kg_terms WHERE facet='tags' AND value IN (SELECT value FROM json_each(?))",[JSON.stringify(requested)]))known.add(row.value);
+        const prefix=i=>many?'nodes['+i+'].':'';
+        for(const [j,n] of notes.entries())for(const [i,tag] of n.facets.tags.entries()){
+            if(!known.has(tag))throw Object.assign(Error('Unknown tag'),{field:prefix(j)+'tags['+i+']'});
         }
         if (name==='revise') {
             check(current(id,humanVerified).version===args.version,'Revision conflict');
             check(!one('SELECT 1 FROM kg_statements WHERE node=?',[id]),'Statement version pinned');
         }
-        if (name==='create') check(!one('SELECT 1 FROM kg_nodes WHERE id=?',[id]),'ID already exists');
+        const incoming=new Set((command.nodes??[]).map(n=>n.id));
+        if(incoming.size){
+            const conflict=one("SELECT id FROM kg_nodes WHERE id IN (SELECT value FROM json_each(?)) LIMIT 1",[JSON.stringify([...incoming])]);
+            if(conflict)throw Object.assign(Error('ID already exists'),{field:prefix(notes.findIndex(n=>n.id===conflict.id))+'id'});
+        }
         // Human writes publish immediately. Only a proposal can reference another draft by the same actor.
+        const checked=new Set();
         function endpoint(id,field) {
+            if(incoming.has(id)||checked.has(id))return;
             try { current(id,owner.canReview?humanVerified:owner); }
             catch(e) {
                 if(e.message!=='Node unavailable')throw e;
                 throw Object.assign(e,{field,expected:owner.canReview?'Reviewed node ID':
-                    'Reviewed ID from search or your pending node ID from pending. Submit the node first.'});
+                    'Reviewed ID from search, your pending node ID from pending, or a node in this batch.'});
             }
+            checked.add(id);
         }
-        for (const [i,e] of (command.assertions??[]).entries()) {
-            check(!one('SELECT 1 FROM kg_assertions WHERE id=?',[e.id]),'ID already exists');
+        if(command.assertions?.length)check(!one("SELECT 1 FROM kg_assertions WHERE id IN (SELECT value FROM json_each(?)) LIMIT 1",
+            [JSON.stringify(command.assertions.map(e=>e.id))]),'ID already exists');
+        for(const [j,part] of parts.entries())for (const [i,e] of (part.assertions??[]).entries()) {
             if (name==='link')endpoint(e.subject,'subject');
-            endpoint(e.object,name==='link'?'object':args.anchor?'anchor':'links['+i+'].object');
+            endpoint(e.object,name==='link'?'object':args.anchor?'anchor':prefix(j)+'links['+i+'].object');
         }
     }
-    if (args.dryRun) return {id,status:'valid',persisted:false};
+    const receipt=many?{ids:command.nodes.map(n=>n.id)}:{id};
+    const proposedTags=[...new Set(command.nodes?.flatMap(n=>n.newTags??[]))];
+    if(many||proposedTags.length)receipt.proposedTags=proposedTags;
+    if (args.dryRun) return {...receipt,status:'valid',persisted:false};
     const batch=store.changeKnowledge(owner,args.requestId,command,scope());
-    return {id,batch,...(args.links?{linkIds:command.assertions.map(a=>a.id)}:{}),status:owner.canReview?'verified':'pending',replayed:!!prior};
+    return {...receipt,batch,...(many||args.links?{linkIds:command.assertions.map(a=>a.id)}:{}),status:owner.canReview?'verified':'pending',replayed:!!prior};
 }
 function review({type,id,version,batch,accept,requestId,revoke=false}) {
     check(['node','assertion','edit'].includes(type) && typeof accept==='boolean');
@@ -505,17 +565,35 @@ function run(name,args,owner) {
             return vocabulary();
         }
         // The sidebar polls a count. Fetch the compact index only when the reviewer opens it.
-        if (name==='pendingCount') return one(`SELECT
+        if (name==='pendingCount') {
+            // The idle sidebar poll normally has nothing to authorize. Probe only the small open indexes.
+            if(!one(`SELECT 1 FROM kg_nodes WHERE status='pending'
+                UNION ALL SELECT 1 FROM kg_assertions WHERE status='pending'
+                UNION ALL SELECT 1 FROM kg_edits WHERE decision IS NULL
+                UNION ALL SELECT 1 FROM kg_removals WHERE decision IS NULL
+                UNION ALL SELECT 1 FROM kg_tag_requests WHERE decision IS NULL LIMIT 1`))return {total:0};
+            return one(`SELECT
             (SELECT COUNT(*) FROM (${currentNodes}) WHERE status='pending') +
             (SELECT COUNT(*) ${pendingLinks}) +
             (SELECT COUNT(*) FROM kg_edits e JOIN (${currentNodes}) n ON e.node=n.id WHERE e.decision IS NULL) +
-            (SELECT COUNT(*) ${pendingRemovals}) total`);
+            (SELECT COUNT(*) ${pendingRemovals}) +
+            (SELECT COUNT(DISTINCT t.value) ${store.openTags}) total`);
+        }
         if (name==='reviewQueue') return proposals(owner,{},true);
         if (name==='pendingLink') {
             const r=one(`SELECT a.basis,a.conditions,a.weight,a.confidence FROM kg_assertions a
                 WHERE a.id=? AND a.version=? AND a.batch=? AND a.status='pending'`,[identifier(args.id),args.version,args.batch]);
             check(r,'Review conflict');
             return {...r,conditions:JSON.parse(r.conditions)};
+        }
+        if(name==='reviewTags'){
+            const {requestId,accept}=args;
+            check(typeof accept==='boolean'&&Array.isArray(args.items)&&args.items.length>0);
+            const items=args.items.map(({type,value,stamp})=>{
+                check(type==='tag'&&typeof value==='string'&&typeof stamp==='string');
+                return {value,stamp};
+            });
+            return store.changeKnowledge(human,identifier(requestId),{action:'review-tags',accept,items},scope());
         }
         if (name==='reviewMany') {
             const {requestId,accept}=args;
@@ -588,7 +666,7 @@ function run(name,args,owner) {
         case 'reason': return proofs(args);
         case 'pending': return proposals(owner,args);
         case 'remove': return remove(args,owner);
-        case 'create': case 'link': case 'revise': return write(name,args,owner);
+        case 'create': case 'createMany': case 'link': case 'revise': return write(name,args,owner);
         default: throw Error('Unknown tool');
     }
 }

@@ -8,3 +8,25 @@ export function fixture(count,branch=3,fields=4) {
     }
     return {nodes,edges};
 }
+
+export function flowFixture(count=16){
+    const nodes=[],edges=[];
+    function edge(a,b,props={}){
+        const reverse=edges.length%2;
+        edges.push({id:'e'+edges.length,subject:reverse?b:a,object:reverse?a:b,order:reverse?-1:1,
+            predicate:reverse?'Requires':'Defines',verdict:'met',...props});
+    }
+    for(const f of ['A','B','C','D']){
+        for(let i=0;i<count;i++){
+            nodes.push({id:f+i,title:f+i,facets:{field:[f]}});
+            if(i)edge(f+Math.floor((i-1)/2),f+i);
+        }
+    }
+    for(let i=0;i<7;i++){
+        edge('A'+i,'B'+i);
+        edge('B'+i,'C'+i);
+        edge('B'+i,'D'+i);
+    }
+    edge('B9','A9');
+    return {nodes,edges,round:0,destinationRound:0};
+}

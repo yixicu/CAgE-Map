@@ -126,22 +126,45 @@ export function readKnowledgeNavigation(visible: ReadonlySet<string>, given: rea
     return navigation(navigationSnapshot(visible,policy.moves.map(m=>m.predicate)),given,policy);
 }
 
+function graphNodes(visible: ReadonlySet<string>, center?: string) {
+    const db = getSql();
+    const local = center !== undefined;
+    const rows = db.getRows<Summary>(`
+        SELECT ${fields} FROM (${currentNodes}) n JOIN kg_batches b ON n.batch=b.batch
+        WHERE n.status='verified' AND ${local ? `n.id IN (SELECT ?
+            UNION SELECT object FROM kg_assertions WHERE subject=? AND status='verified'
+            UNION SELECT subject FROM kg_assertions WHERE object=? AND status='verified')`
+            : "n.noteId IN (SELECT value FROM json_each(?))"} ORDER BY n.id`,
+        local ? [center,center,center] : [JSON.stringify([...visible])])
+        .filter(row => visible.has(row.noteId) && becca.getNote(row.noteId));
+    return hydrate(local && !rows.some(row=>row.id===center) ? [] : rows);
+}
+
 /** A center restricts the result to its incoming and outgoing assertions. Conditions are evaluated by projectRelations. */
 export function readKnowledgeGraph(visible: ReadonlySet<string>, center?: string) {
-    const db = getSql();
-    return db.transactional(() => {
-        const local = center !== undefined;
-        const rows = db.getRows<Summary>(`
-            SELECT ${fields} FROM (${currentNodes}) n JOIN kg_batches b ON n.batch=b.batch
-            WHERE n.status='verified' AND ${local ? `n.id IN (SELECT ?
-                UNION SELECT object FROM kg_assertions WHERE subject=? AND status='verified'
-                UNION SELECT subject FROM kg_assertions WHERE object=? AND status='verified')`
-                : "n.noteId IN (SELECT value FROM json_each(?))"} ORDER BY n.id`,
-            local ? [center,center,center] : [JSON.stringify([...visible])])
-            .filter(row => visible.has(row.noteId) && becca.getNote(row.noteId));
-        if (local && !rows.some(row => row.id === center)) return { nodes: [], assertions: [] };
-        const nodes = hydrate(rows);
+    return getSql().transactional(() => {
+        const nodes = graphNodes(visible,center);
         return { nodes: [...nodes.values()], assertions: readLinks(nodes,center) };
+    });
+}
+
+/** Drawing and structural analysis need weights and conditions, never the prose of each proof. */
+export function readKnowledgeMap(visible: ReadonlySet<string>) {
+    type Edge = Pick<Link,"id"|"subject"|"predicate"|"object"|"weight"|"confidence"|"origin">;
+    return getSql().transactional(() => {
+        const nodes = graphNodes(visible);
+        const assertions: (Edge & {conditions: Condition[]})[] = [];
+        if (nodes.size) {
+            const rows = getSql().getRows<Edge & {conditions: string}>(`
+                SELECT a.id,a.subject,a.predicate,a.object,a.weight,a.confidence,b.origin,a.conditions
+                FROM kg_assertions a JOIN kg_batches b ON b.batch=a.batch
+                WHERE a.status='verified' AND a.subject IN (SELECT value FROM json_each(?)) ORDER BY a.id`,
+                [JSON.stringify([...nodes.keys()])]);
+            for (const row of rows) if (nodes.has(row.object)) {
+                assertions.push({...row,conditions:JSON.parse(row.conditions)});
+            }
+        }
+        return { nodes: [...nodes.values()], assertions };
     });
 }
 

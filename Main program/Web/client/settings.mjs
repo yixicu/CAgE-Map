@@ -97,8 +97,8 @@ function graph() {
         slider('altitude',L('Layer separation','层间距离'),40,150,5)
     ])+section(L('Layout','布局'),[
         choice('mode',L('Default layout','默认布局'),[['network',L('Branches','分支')],['field',L('Field','按领域')],['layers',L('Layers','分层')]]),
-        choice('depth',L('Neighborhood','邻域'),[[1,L('1 hop','一跳')],[2,L('2 hops','二跳')],[3,L('3 hops','三跳')],[0,L('All','全部')]]),
-        choice('axis',L('Layer direction','分层方向'),[['horizontal',L('Horizontal','水平')],['vertical',L('Vertical','垂直')]]),
+        choice('depth',L('Neighborhood','邻域'),[[1,L('1 hop','一跳')],[2,L('2 hops','二跳')],[3,L('3 hops','三跳')],[0,L('Nearby','附近')]]),
+        choice('axis',L('Flow and layer direction','流向与分层方向'),[['horizontal',L('Horizontal','水平')],['vertical',L('Vertical','垂直')]]),
         slider('spacing',L('Node spacing','节点间距'),60,400,5),
         slider('repulsion',L('Node repulsion','节点排斥力'),0,800,5),
         slider('attraction',L('Link attraction','连线引力'),0,250,5),

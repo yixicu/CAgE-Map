@@ -47,6 +47,8 @@ try {
     }
     const removals=!/^0\.4\.[0-4]$/.test(version);
     if(removals)for(const path of ['/branches.mjs','/selection.mjs'])assert((await fetch(origin+path)).ok,path);
+    const tagReview=!/^0\.4\.[0-6]$/.test(version);
+    if(tagReview)for(const path of ['/currents.mjs','/field-view.mjs'])assert((await fetch(origin+path)).ok,path);
     const maps=await api('maps');
     mapId=maps.active;
     if(process.argv.includes('--relocate')||process.argv.includes('--verify-storage')){
@@ -73,7 +75,11 @@ try {
         ['tools/call',{name:'create',arguments:{id:'proposed',requestId:'draft',title:'Proposed',markdown:'Pending',field:'Math',secondaryFields:['Space']}}]];
     const batchReview=!/^0\.4\.[0-2]$/.test(version);
     const childId='check-'+crypto.randomUUID();
-    if(batchReview)messages.push(['tools/call',{name:'create',arguments:{
+    if(tagReview)messages.push(['tools/call',{name:'createMany',arguments:{requestId:childId,nodes:[{
+        id:childId,title:'Linked draft',markdown:'Companion',newTags:['Example tag'],
+        links:[{object:'proposed',predicate:'Uses',basis:'Review together'}]
+    }]}}]);
+    else if(batchReview)messages.push(['tools/call',{name:'create',arguments:{
         id:childId,requestId:childId,title:'Linked draft',markdown:'Companion',
         anchor:'proposed',relation:'Uses',basis:'Review together'
     }}]);
@@ -90,11 +96,20 @@ try {
     assert.equal(exit,0);
     const [hello,mapping,bound,created,childResult,...changes]=lines.trim().split('\n').map(line=>JSON.parse(line).result);
     assert.equal(hello.serverInfo.version,version);
-    assert.equal(mapping.tools.length,removals?16:15);
+    assert.equal(mapping.tools.some(t=>t.name==='createMany'),tagReview);
+    assert.equal(mapping.tools.length,tagReview?17:removals?16:15);
     assert.equal(JSON.parse(bound.content[0].text).matched,true);
     assert.equal(JSON.parse(created.content[0].text).status,'pending');
     if(batchReview){
         assert.equal(JSON.parse(childResult.content[0].text).status,'pending');
+        if(tagReview){
+            const tag=(await api('reviewQueue')).find(r=>r.type==='tag');
+            assert.equal(tag.value,'Example tag');
+            assert.deepEqual(tag.targets.map(t=>t.id),[childId]);
+            await api('reviewTags',{requestId:'reject-tag-'+childId,accept:false,items:[tag]});
+            assert(!(await api('vocabulary')).tags.some(t=>t.value===tag.value));
+            console.log('Installed createMany and independent tag decisions passed');
+        }
         const rows=await api('reviewQueue');
         assert.equal(rows.length,removals?5:3);
         if(removals){

@@ -27,10 +27,14 @@ const fields={
     lens:{type:'string',enum:['whole','roles']},dryRun:bool,direction:{type:'string',enum:['forward','both','reverse']}
 };
 
-fields.links={type:'array',minItems:1,maxItems:64,description:'Outgoing links to reviewed nodes or your previously submitted pending nodes. Use links or anchor.',
+fields.links={type:'array',minItems:1,maxItems:64,description:'Outgoing links to reviewed nodes, your pending nodes, or other IDs in the same createMany batch.',
     items:{type:'object',additionalProperties:false,required:['object','predicate','basis'],
         properties:Object.fromEntries(['object','predicate','basis','conditions','weight','confidence'].map(k=>[k,fields[k]]))}};
-fields.tags.description='Exact tag names from vocabulary(). Do not invent tags.';
+fields.tags.description='Approved names from vocabulary().tags. Use newTags on creation to request new names separately.';
+fields.newTags={...fields.tags,description:'Tags proposed for this node. Each name needs separate human review. Repeat a name on every applicable node.'};
+fields.nodes={type:'array',minItems:1,maxItems:100,description:'New nodes. links may also target IDs anywhere in this batch.',
+    items:{type:'object',additionalProperties:false,required:['id','title','markdown'],
+        properties:Object.fromEntries(['id','title','markdown','field','secondaryFields','kind','tags','newTags','links'].map(k=>[k,fields[k]]))}};
 function tool(name,purpose,required,optional,result) {
     const names = s => s ? s.split(' ') : [];
     const args = [...names(required),...names(optional)];
@@ -60,8 +64,9 @@ export const tools = [
     tool('reason','解释已登记的联合前提','id','given','语句和可追溯的证明状态'),
     tool('hypotheses','Find unlinked nodes or groups for review only','id','lens round destinationRound viaRound method includeWeak given predicateFilter limit radius','Ranked leads by method, levels, controls and verified evidence IDs. No inference or write.'),
     tool('locate','预估新节点的位置','id','given limit lens','锚点、跨层位置和建议'),
-    tool('pending','列出本通道待审提案','','offset limit','待审对象和版本'),
-    tool('create','提交新节点，可附带最多 64 条指向正式节点或本通道已提交待审节点的关系',note,facets+' anchor relation basis links','待审批次与节点 ID'),
+    tool('pending','列出本通道待审提案','','offset limit','待审对象和版本，标签按名称合并'),
+    tool('create','提交新节点，可附带最多 64 条关系。新标签单独审核',note,facets+' newTags anchor relation basis links','待审批次与节点 ID'),
+    tool('createMany','Submit 1–100 nodes atomically. Each node may include links and newTags for separate review.','requestId nodes','dryRun','batch, ids, linkIds, proposedTags and status'),
     tool('link','提交有向断言，两端可为正式节点或本通道待审节点','requestId id subject predicate object basis','weight confidence conditions dryRun','待审批次与断言 ID'),
     tool('revise','提交完整替换稿，保留现行版本',note+' version',facets,'待审修订批次'),
     tool('remove','Propose moving a reviewed node to Trash or revoking one reviewed link. Requires human approval.','requestId targetType id version reason','dryRun','Target, version and pending batch. dryRun validates without writing.')
@@ -71,6 +76,7 @@ export function expected(f) {
     if (f===id||f===fields.anchor||f===fields.requestId) return id.description;
     if (f.type==='array') return 'array of '+expected(f.items)+(f.maxItems?' (max '+f.maxItems+')':'');
     if (f===fields.links.items) return '{object, predicate, basis, conditions?, weight?, confidence?}';
+    if (f===fields.nodes.items) return '{id, title, markdown, field?, secondaryFields?, kind?, tags?, newTags?, links?}';
     if (f.type==='object') return '{scope, name, value:boolean} or {scope, name, unit, min and/or max}';
     if (f.type==='string') return (f.minLength?'non-empty ':'')+'string'+(f.maxLength?' (max '+f.maxLength+')':'');
     return f.type+(f.minimum!==undefined?' >= '+f.minimum:'')+(f.maximum!==undefined?' <= '+f.maximum:'');
@@ -94,7 +100,7 @@ function verify(x,f,key) {
             const field=key+'.'+required;
             bad('Missing '+field,field,expected(f.properties[required]));
         }
-        if (f===fields.links.items) return;
+        if (f===fields.links.items||f===fields.nodes.items) return;
         if (x.value!==undefined?
             Object.keys(x).some(k=>!['name','scope','value'].includes(k)):
             !x.unit||!interval||x.min>x.max||x.min===x.max&&(x.openMin||x.openMax)||
@@ -123,25 +129,44 @@ export function validate(name,args,web=false) {
         verify(x,f,key);
     }
     if (args.fieldScope&&!args.field) bad('Missing field','field','A field name when using fieldScope');
+    if(name==='createMany'){
+        const ids=new Set();
+        for(const [i,node] of args.nodes.entries()){
+            const prefix='nodes['+i+'].';
+            if(ids.has(node.id))bad('Duplicate node',prefix+'id','A distinct ID for each new node');
+            ids.add(node.id);
+            validateNode(node,prefix);
+        }
+    }else if(name==='create'||name==='revise')validateNode(args,'');
+    if (name==='link'&&args.subject===args.object) bad('Invalid object','object','Reviewed or own pending node ID different from subject');
+    if (name==='create'&&args.anchor===args.id) bad('Invalid anchor','anchor','Reviewed or own pending node ID different from new id');
+}
+function validateNode(args,prefix){
+    if(args.newTags){
+        const all=new Set((args.tags||[]).map(t=>t.trim()));
+        args.newTags.forEach((s,i)=>{
+            if(/[\u0000-\u001f]/.test(s))bad('Invalid tag',prefix+'newTags['+i+']','Single-line tag, 1–64 characters');
+            all.add(s.trim());
+        });
+        if(all.size>40)bad('Too many tags',prefix+'newTags','Up to 40 distinct tags and newTags combined');
+    }
     if (args.secondaryFields) {
         const seen=new Set([args.field?.trim()??'Unfiled']);
         args.secondaryFields.forEach((raw,i)=>{
             const value=raw.trim();
-            if (seen.has(value)) bad('Duplicate field','secondaryFields['+i+']','A distinct field other than the primary field');
+            if (seen.has(value)) bad('Duplicate field',prefix+'secondaryFields['+i+']','A distinct field other than the primary field');
             seen.add(value);
         });
     }
-    if (name==='create' && args.links) {
+    if (args.links) {
         const seen=new Set();
         args.links.forEach((item,i)=>{
-            if (item.object===args.id) bad('Invalid target','links['+i+'].object','Reviewed or own pending ID different from the new ID');
+            if (item.object===args.id) bad('Invalid target',prefix+'links['+i+'].object','A target ID different from the new ID');
             const key=JSON.stringify([item.object,item.predicate.trim(),item.basis.trim(),item.conditions||[],item.weight??1,item.confidence??1]);
-            if (seen.has(key)) bad('Duplicate relationship','links['+i+']','Remove duplicate or provide different evidence');
+            if (seen.has(key)) bad('Duplicate relationship',prefix+'links['+i+']','Remove duplicate or provide different evidence');
             seen.add(key);
         });
     }
-    if (name==='link'&&args.subject===args.object) bad('Invalid object','object','Reviewed or own pending node ID different from subject');
-    if (name==='create'&&args.anchor===args.id) bad('Invalid anchor','anchor','Reviewed or own pending node ID different from new id');
 }
 export function failure(e) {
     const error=e.code==='ENOENT'||e.message==='fetch failed'?'Start CAgE Map first':e.message;
@@ -149,7 +174,7 @@ export function failure(e) {
     return {error,field:e.field,expected:e.expected??({
         'Active map changed':'Check workspace. Reconnect with --map ID or CAGE_MAP_ID only for the intended map.',
         'Switching maps':'Wait for the switch to finish and verify workspace before retrying',
-        'Unknown tag':'Use tag names from vocabulary().tags[].value, or ask the user to add the tag in Settings',
+        'Unknown tag':'Choose vocabulary().tags[].value. In create or createMany, put proposed names in newTags on each relevant node.',
         'Unknown observation round':'Choose a value from observe(id).rounds',
         'Removal version changed':'Refresh id and version using read for a node or neighbors for a link. Review the current target before resubmitting.',
         'Removal target unavailable':'Choose a reviewed node ID from read or a reviewed link ID from neighbors. Pending drafts can be rejected in Review.',

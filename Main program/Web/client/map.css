@@ -94,24 +94,44 @@ main { flex:1; min-width:0; display:flex; flex-direction:column }
 #network>.empty { position:absolute; top:40%; width:100%; color:#e9ecff }
 .board { height:100%; width:100%; overflow:visible; display:block }
 .regions { pointer-events:none }
+.currents,.field-headings { pointer-events:none }
+.field-grip { pointer-events:all; cursor:grab; outline:none }
+.field-grip rect { fill:transparent; stroke:transparent }
+.field-grip:is(:hover,:focus-visible,.moving) rect { fill:var(--canvas); stroke:var(--tone); fill-opacity:.85 }
+#network:is(.selecting,.panning) .field-grip { pointer-events:none }
+#network.carrying { cursor:grabbing }
+#network.carrying .front-points>[data-zone] { will-change:transform }
+.currents { opacity:calc(var(--edge-opacity)*3) }
+.drift { fill:none; stroke:#effaff; stroke-width:2.2; stroke-linejoin:round; stroke-linecap:round }
+.light-canvas .drift { stroke:#232c41 }
+.field-title { fill:color-mix(in srgb,var(--tone) 35%,white); font:650 13px var(--map-font);
+    text-anchor:middle; dominant-baseline:middle; paint-order:stroke; stroke:var(--canvas); stroke-width:5px; stroke-linejoin:round }
+.light-canvas .field-title { fill:color-mix(in srgb,var(--tone) 30%,#10192c) }
+.world.selected .field-headings { opacity:.6 }
+.world.selected .currents { opacity:var(--edge-opacity) }
+.world.summarized .point.crowded.resting .caption { visibility:hidden }
+.board.dense .world.summarized .arc:not(.direct,.near,.hover-link,:focus-visible) .arrows { visibility:hidden }
+.summarized .geometry .arc :is(.stroke,.hit) { vector-effect:non-scaling-stroke }
 .arc,.arc:focus,.point:focus,a:focus:not(:focus-visible) { outline:none }
 .arc { cursor:pointer; opacity:var(--edge-opacity); transition:opacity .12s }
 .world.selected .arc:not(.direct) { opacity:calc(var(--edge-opacity)*.73) }
 .arc.direct { opacity:.89 }
 .arc.direct .stroke { stroke-width:2.05px }
-.world .arc:is(:hover,:focus-visible,.near) { opacity:1 }
+.world .arc:is(.hover-link,:focus-visible,.near) { opacity:1 }
 .arc .stroke { fill:none; stroke:var(--edge); stroke-width:var(--width); stroke-linecap:round }
 .arc .arrows { fill:var(--edge); pointer-events:none }
 .arc.unknown .stroke { stroke-dasharray:2 5 }
 .arc.pending .stroke { stroke-dasharray:10 6 }
 .arc .hit { fill:none; stroke-width:14; stroke:transparent; pointer-events:stroke }
-.arc:hover .stroke,.arc:focus-visible .stroke { stroke-width:3.1px }
-.world.overview .arc:not(.direct,.on-route,.near,:hover,:focus-visible) { opacity:calc(var(--edge-opacity)*.6) }
-.overview .arc:not(.direct,.near,.on-route,:hover,:focus-visible) .arrows { visibility:hidden }
+.arc.hover-link .stroke,.arc:focus-visible .stroke { stroke-width:3.1px }
+.world.overview .arc:not(.direct,.on-route,.near,.hover-link,:focus-visible) { opacity:calc(var(--edge-opacity)*.6) }
+.overview .arc:not(.direct,.near,.on-route,.hover-link,:focus-visible) .arrows { visibility:hidden }
 .axes { font-size:13px; fill:#e6ebff; text-anchor:middle; font-weight:600 }
 .point { cursor:pointer; text-anchor:middle; outline:none }
-.point.dim { opacity:.32 }
-.world:not(.routing) .arc.dim { opacity:.09 }
+.point.dim:not(.contact,.resting,.peer,:focus-visible) { opacity:.52 }
+.point.contact .ring { opacity:.85 }
+.world.selected .arc.near { opacity:1 }
+.world .arc.near:not(.hover-link) .stroke { stroke-width:2.15px }
 .world.routing .arc:not(.on-route) { opacity:.075 }
 .routing .point:not(.on-route) { opacity:.32 }
 .world.routing .arc.on-route { opacity:1; --edge:#ffe097!important }
@@ -150,7 +170,15 @@ main { flex:1; min-width:0; display:flex; flex-direction:column }
 .point.far .caption { fill:#e9effb; font-size:12.5px }
 .label-bg { fill:#202b42; stroke:var(--tone); stroke-width:1 }
 .point.chosen .caption { font-size:14px; font-weight:600; fill:white; stroke:none }
-.point.crowded:not(:hover,:focus) .caption { visibility:hidden }
+.point.crowded:not(.resting,:focus) .caption { visibility:hidden }
+.board.dense { transform-origin:0 0; will-change:transform }
+.dense .arc { transition:none }
+.dense .point:not(.chosen,.raised) .caption { transform:scale(var(--caption-scale)) }
+.dense .arc .hit { stroke-width:7 }
+.dense .overview .arc.bridge:not(.unknown,.pending) .arrows { visibility:visible }
+.dense .arc:not(.near,.direct,.on-route,.hover-link) .stroke { stroke-width:1px }
+.dense .point.crowded.resting .caption { stroke-width:4px }
+#depth[aria-busy] { cursor:progress }
 .point .number { fill:#172134; font-size:11px; font-weight:700 }
 .limited { position:absolute; bottom:0; left:18px; color:#e1e6f2; pointer-events:none }
 .minimap { position:absolute; bottom:5px; right:18px; width:122px; height:88px; border-radius:9px; cursor:crosshair;
@@ -231,7 +259,7 @@ button.minimap:hover { background:#142036 }
 #mapTools { border-top:1px solid var(--rule); padding:4px 3px; margin-top:4px }
 .range-zoom { justify-content:space-between; flex-wrap:wrap; padding-left:4px }
 .range-zoom label { gap:4px }
-#depth { padding:4px; max-width:115px; border:0; background:var(--paper); color:var(--ink); cursor:pointer }
+#depth { padding:4px; max-width:136px; border:0; background:var(--paper); color:var(--ink); cursor:pointer }
 .lens,.affinity-row>div { display:flex; align-items:center; gap:5px }
 .lens { padding:2px 3px 1px 4px }
 .lens select { border:0; flex:1; font-size:13px; padding:3px; color:var(--ink); background:var(--paper); cursor:pointer }
@@ -803,12 +831,12 @@ button.toggle[aria-checked=true]:not(:disabled):hover { background:var(--solid) 
 .light-canvas .stem { stroke:#405c9a }
 .stem.pinned,.stem.hot { opacity:.88; stroke-width:1.8px }
 .world .point.rear:not(:hover,:focus,.on-route,.menu-open) { opacity:.19 }
-.world .arc.rear:not(:hover,:focus,.near,.on-route) { opacity:.05 }
-.world .arc.horizon:not(:hover,:focus,.near,.on-route) { opacity:.15 }
+.world .arc.rear:not(.hover-link,:focus,.near,.on-route) { opacity:.05 }
+.world .arc.horizon:not(.hover-link,:focus,.near,.on-route) { opacity:.15 }
 .world .arc.horizon.direct { opacity:.54 }
-.world .arc.aggregate:not(:hover,:focus,.near,.dim,.direct) { opacity:calc(.12 + var(--edge-opacity)) }
-.world .arc.aggregate.distributed:not(:hover,:focus,.near,.dim,.direct) { opacity:calc(.28 + var(--edge-opacity)) }
-.strata .world:has(.raised) .arc:not(.aggregate,.direct,:hover,:focus,.near) { opacity:calc(var(--edge-opacity)*.5) }
+.world .arc.aggregate:not(.hover-link,:focus,.near,.direct) { opacity:calc(.12 + var(--edge-opacity)) }
+.world .arc.aggregate.distributed:not(.hover-link,:focus,.near,.direct) { opacity:calc(.28 + var(--edge-opacity)) }
+.strata .world:has(.raised) .arc:not(.aggregate,.direct,.hover-link,:focus,.near) { opacity:calc(var(--edge-opacity)*.5) }
 .raised .dot { stroke:#fff; stroke-width:2.3px }
 .raised .ring { opacity:.55 }
 .point.peer .ring { stroke:#dce5ff; stroke-dasharray:4 3; opacity:1; stroke-width:2.4px }
@@ -952,6 +980,9 @@ button.toggle[aria-checked=true]:not(:disabled):hover { background:var(--solid) 
 }
 
 dialog.queue { width:min(680px,94vw) }
+.queue-tabs.seg { display:flex; height:38px; padding:0 22px; border-bottom:1px solid var(--rule) }
+.queue-tabs.seg button.on { opacity:1; cursor:default }
+.queue-counts span,.tag-review { overflow-wrap:anywhere }
 .queue-row,.queue-bar,.queue-bar label,.queue-actions,.queue-pager,.queue-counts { display:flex; align-items:center; gap:8px }
 .queue-bar,.queue-list .foot,.queue-counts { flex-wrap:wrap }
 .queue-bar { padding:10px 22px; background:var(--side); border-bottom:1px solid var(--rule); font-size:13px }

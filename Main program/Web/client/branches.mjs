@@ -1,4 +1,5 @@
 import {field} from './icons.mjs';
+import {fieldLayout} from './currents.mjs';
 
 const tau=2*Math.PI;
 const wrap=a=>Math.atan2(Math.sin(a),Math.cos(a));
@@ -307,7 +308,26 @@ function untangle(points,w,h) {
     }
 }
 
-export function arrange(nodes,edges,w,h,mode,config) {
+// Each pair appears once. Rebuild cells after every pass as points move.
+export function nearPairs(points,width,height,visit) {
+    if(points.length<=200){
+        for(let i=0;i<points.length;i++)for(let j=0;j<i;j++)visit(points[i],points[j]);
+        return;
+    }
+    const cells=new Map();
+    for(const p of points){
+        const key=Math.floor(p.x/width)+65536*Math.floor(p.y/height);
+        for(let y=-65536;y<=65536;y+=65536)for(let x=-1;x<=1;x++){
+            const list=cells.get(key+y+x);
+            if(list)for(const q of list)visit(p,q);
+        }
+        const list=cells.get(key);
+        if(list)list.push(p);
+        else cells.set(key,[p]);
+    }
+}
+
+export function arrange(nodes,edges,w,h,mode,config,base) {
     if(nodes.length<2){
         const n=nodes[0];
         if(n&&!n.fixed){n.x=w/2;n.y=h/2;}
@@ -332,9 +352,10 @@ export function arrange(nodes,edges,w,h,mode,config) {
     }
     // Stable neighbour order also keeps the floating point sums reproducible.
     for(const p of points)p.near=new Set([...p.near].sort(byId));
-    const depth=rank(points);
+    const current=mode==='network'&&points.some(p=>p.near.size>2)&&fieldLayout(points,w,h,config.axis==='vertical',nearPairs,base);
+    const depth=current?0:rank(points);
     if(mode==='layers')return columns(points,w,h,config.axis==='vertical');
-    if(!chain(points,depth,w,h))spread(points,depth,mode==='field');
+    if(!current&&!chain(points,depth,w,h))spread(points,depth,mode==='field');
     // Reserve space along deep branches before repulsion can fold a long
     // run into a zigzag. Translate the frame, never scale manual positions.
     const branched=!!points[0].sector;
@@ -388,7 +409,9 @@ export function arrange(nodes,edges,w,h,mode,config) {
     // Repel in an ellipse wider than tall to leave room for captions.
     const gapX=119*(.6+.4*repel),gapY=86*(.6+.4*repel);
     const pull=.022*config.attraction/100;
-    for(let step=0;step<58;step++) {
+    // Dense sector anchors already supply the broad layout. Spend the final passes on clearance.
+    const large=points.length>320,steps=large?12:58;
+    for(let step=0;step<steps;step++) {
         for(const p of points) {
             const {x,y}=p;
             p.dx=(p.ax-x)*.095;p.dy=(p.ay-y)*.095;
@@ -398,19 +421,15 @@ export function arrange(nodes,edges,w,h,mode,config) {
                 p.dx+=(q.x-x)*force;p.dy+=(q.y-y)*force;
             }
         }
-        for(let i=0;i<points.length;i++){
-            const p=points[i];
-            for(let j=0;j<i;j++) {
-                const q=points[j];
-                const dx=p.x-q.x,dy=p.y-q.y;
-                if(Math.abs(dx)>gapX||Math.abs(dy)>gapY)continue;
-                const r=Math.sqrt((dx/gapX)**2+(dy/gapY)**2);
-                if(r>=1)continue;
-                const f=(1-r)*.42/Math.max(.005,r);
-                const fx=(dx||.06)*f,fy=(dy||.06)*f;
-                p.dx+=fx;p.dy+=fy;q.dx-=fx;q.dy-=fy;
-            }
-        }
+        nearPairs(points,gapX,gapY,(p,q)=>{
+            const dx=p.x-q.x,dy=p.y-q.y;
+            if(Math.abs(dx)>gapX||Math.abs(dy)>gapY)return;
+            const r=Math.sqrt((dx/gapX)**2+(dy/gapY)**2);
+            if(r>=1)return;
+            const f=(1-r)*.42/Math.max(.005,r);
+            const fx=(dx||.06)*f,fy=(dy||.06)*f;
+            p.dx+=fx;p.dy+=fy;q.dx-=fx;q.dy-=fy;
+        });
         for(const p of points)if(p.free){
             const x=(p.x+p.dx-w/2)/rx,y=(p.y+p.dy-h/2)/ry;
             const d=Math.hypot(x,y);
@@ -424,24 +443,45 @@ export function arrange(nodes,edges,w,h,mode,config) {
     // Allow a little slack at the end. Pins and legible spacing take precedence
     // when a narrow sector cannot fit every glyph.
     const size=72+Math.min(18,repel*9);
-    for(let step=0;step<18;step++){
-        const gap=step<12?size:size*.78;
+    const constrained=large?6:12;
+    for(let step=0;step<constrained+6;step++){
+        const gap=step<constrained?size:size*.78;
         let done=true;
-        for(let i=0;i<points.length;i++)for(let j=0;j<i;j++){
-            const p=points[i],q=points[j];
+        nearPairs(points,gap,gap,(p,q)=>{
             const dx=p.x-q.x,dy=p.y-q.y;
-            if(Math.abs(dx)>=gap||Math.abs(dy)>=gap||!(p.free||q.free))continue;
+            if(Math.abs(dx)>=gap||Math.abs(dy)>=gap||!(p.free||q.free))return;
             const d=Math.sqrt(dx*dx+dy*dy);
-            if(d>=gap-.1)continue;
+            if(d>=gap-.1)return;
             const push=(gap-d)/(p.free&&q.free?2:1);
             const x=d?dx*push/d:push,y=d?dy*push/d:0;
             if(p.free){p.x+=x;p.y+=y;}
             if(q.free){q.x-=x;q.y-=y;}
             done=false;
-        }
+        });
         if(done)break;
-        if(branched&&step<12)constrain();
+        if(branched&&step<constrained)constrain();
     }
 
+    // A rectangular field can grow past the frame during clearance. Reserve
+    // room for glyphs and captions without moving any pinned coordinates.
+    if(current&&!incremental){
+        // Preserve the flow between centres. Leave a small gutter around each
+        // dense region after the local repulsion pass has settled.
+        if(points.length>200)for(const region of new Set(points.map(p=>p.region))){
+            const row=region.points;
+            const x=row.reduce((s,p)=>s+p.x,0)/row.length;
+            const y=row.reduce((s,p)=>s+p.y,0)/row.length;
+            for(const p of row){
+                p.x+=.14*(x-p.x);p.y+=.14*(y-p.y);
+            }
+        }
+        const sx=Math.max(...points.map(p=>Math.abs(p.x-w/2)));
+        const sy=Math.max(...points.map(p=>Math.abs(p.y-h/2)));
+        const fit=Math.min(1,rx/sx,ry/sy);
+        if(fit<1)for(const p of points){
+            p.x=w/2+(p.x-w/2)*fit;p.y=h/2+(p.y-h/2)*fit;
+        }
+    }
     for(const p of points)if(!p.node.fixed){p.node.x=p.x-left;p.node.y=p.y-top;}
+    return current;
 }

@@ -82,12 +82,38 @@ export function compare(host,{prior,draft},render) {
 }
 
 // Keep selection bound to the displayed snapshot. Pagination and opening a diff never broaden it.
-export function reviewQueue(items,origin) {
+export function reviewQueue(rows,origin,preferTags=false) {
+    const requests=rows.filter(r=>r.type==='tag');
+    const proposals=new Map();
+    for(const tag of requests)for(const {id} of tag.targets){
+        if(!proposals.has(id))proposals.set(id,[]);
+        proposals.get(id).push(tag.value);
+    }
+    const content=reviewList(rows.filter(r=>r.type!=='tag'),origin,false);
+    const tags=reviewList(requests,origin,true);
+    let current=requests.length&&(preferTags||!content.items.length)?tags:content;
+    return {
+        get items(){return current.items;},get offset(){return current.offset;},
+        proposals,
+        switchList(){current=current===tags?content:tags;},
+        list(offset){
+            const tabs=requests.length?`<div class="queue-tabs seg">
+                ${[[content,L('Content','内容')],[tags,L('Tags','标签')]].map(([panel,label])=>`
+                    <button data-action="queueTab" aria-pressed="${panel===current}" class="${panel===current?'on':''}"
+                    ${panel===current||!panel.items.length?'disabled':''}>${label} <small>${panel.items.length}</small></button>`).join('')}
+                </div>`:'';
+            return tabs+current.list(offset);
+        },
+        bind:host=>current.bind(host),plan:(accept,single)=>current.plan(accept,single)
+    };
+}
+function reviewList(items,origin,tagMode) {
     const size=100,chosen=new Set(),ai=items.filter(r=>r.origin==='ai'&&!r.inherited);
     const nodes=new Map(items.filter(r=>r.type==='node').map(r=>[r.id,r]));
     const removing=r=>r.type==='removeNode'||r.type==='removeLink';
-    const name=r=>r.type==='assertion'||r.type==='removeLink'?r.subjectTitle+' → '+r.objectTitle:r.title;
-    const description=r=>r.type==='removeNode'?L('Move to Trash','移入垃圾桶'):
+    const name=r=>tagMode?r.value:r.type==='assertion'||r.type==='removeLink'?r.subjectTitle+' → '+r.objectTitle:r.title;
+    const description=r=>tagMode?r.targets.length+L(r.targets.length===1?' node':' nodes',' 个节点'):
+        r.type==='removeNode'?L('Move to Trash','移入垃圾桶'):
         r.type==='removeLink'?L('Revoke','撤销关系')+' · '+r.predicate:
         r.type==='assertion'?r.predicate:r.type==='edit'?L('Revision','修订'):L('New node','新节点');
     let offset=0;
@@ -98,7 +124,7 @@ export function reviewQueue(items,origin) {
         const rows=items.slice(offset,end).map((r,i)=>`<div class="queue-row">
             <input type="checkbox" data-pick-row="${offset+i}" aria-label="${esc(name(r))}">
             <button data-action="review" ${removing(r)?'class="danger"':''} data-index="${offset+i}" title="${esc(name(r))}">
-            ${icon(removing(r)?'trash':r.type==='node'?'file':r.type==='edit'?'edit':'link')}
+            ${icon(tagMode?'tag':removing(r)?'trash':r.type==='node'?'file':r.type==='edit'?'edit':'link')}
             <span>${esc(name(r))}</span><small>${r.inherited?L('Retained','继承'):origin[r.origin]} · ${esc(description(r))}</small></button></div>`).join('');
         const pager=items.length<=size?'':`<div class="queue-pager">
             ${btn('back',L('Previous page','上一页'),'inboxPage',offset?'data-index="'+(offset-size)+'"':'disabled')}
@@ -109,8 +135,8 @@ export function reviewQueue(items,origin) {
             ${ai.length&&ai.length<items.length?`<button type="button" data-only-ai>${L('Select AI','选择 AI')} · ${ai.length}</button>`:''}
             <small role="status"></small></div><div class="results">${rows}</div>
             <div class="foot">${pager}<div class="queue-actions">
-            <button data-action="rejectBatch" class="danger">${L('Reject','驳回')}</button>
-            <button data-action="approveBatch" class="primary">${L('Approve','通过')}</button></div></div></div>`;
+            <button data-action="rejectBatch" class="danger">${tagMode?L('Reject tags','驳回标签'):L('Reject','驳回')}</button>
+            <button data-action="approveBatch" class="primary">${tagMode?L('Approve tags','通过标签'):L('Approve','通过')}</button></div></div></div>`;
     }
     function bind(host) {
         if(!host)return;
@@ -136,6 +162,13 @@ export function reviewQueue(items,origin) {
     }
     function plan(accept,single) {
         const selected=new Set(single?[single]:chosen),extra=[];
+        if(tagMode){
+            const rows=[...selected];
+            const count=new Set(rows.flatMap(r=>r.targets.map(t=>t.id))).size;
+            return {tags:true,accept,items:rows.map(({type,value,stamp})=>({type,value,stamp})),
+                body:`<div class="body"><div class="queue-counts">${rows.map(r=>`<span>${esc(r.value)} <b>${r.targets.length}</b></span>`).join('')}</div>
+                    <small>${count} ${L('nodes · Content decisions stay unchanged.','个节点 · 内容审核状态不变。')}</small></div>`};
+        }
         const include=r=>{if(r&&!selected.has(r)){extra.push(r);selected.add(r);}};
         if(accept) {
             const revisions=new Set();

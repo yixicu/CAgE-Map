@@ -10,7 +10,7 @@ import {markdown} from './render.mjs';
 import {attachLatex} from './latex.mjs';
 import {network} from './graph.mjs';
 import {potentialLinks} from './signals.mjs';
-import {relationColor} from './layout.mjs';
+import {relationColor,neighborhoodLimit} from './layout.mjs';
 import {representatives} from './relief.mjs';
 import {glyph,shapeOf} from './space.mjs';
 import {isPicture} from './artwork.mjs';
@@ -52,12 +52,13 @@ function localize() {
         'Expected CAgE graph package':L('Choose a full graph package exported by CAgE Map.','请选择由 CAgE Map 导出的整图包。'),
         'Missing graph endpoint':L('A link points outside this package.','图谱中缺少某条关系的端点。'),
         'Graph ID conflict':L('ID conflict. Nothing was imported.','ID 冲突，已取消导入。'),
-        'Unknown tag':L('Choose tags from the current vocabulary','请从当前词表中选择标签')
+        'Unknown tag':L('Choose tags from the current vocabulary','请从当前词表中选择标签'),
+        'Too many tags':L('Use at most 40 tags per node. Select fewer tags.','每个节点最多 40 个标签，请减少本次选择。')
     });
 }
 localize();
 function defaults() {
-    return {surface:config.surface,depth:config.depth,radius:3,hidden:[],omit:[],mode:config.mode,given:[],origin:'',category:'',tag:'',kind:'',
+    return {surface:config.surface,depth:config.depth,allNodes:false,radius:3,hidden:[],omit:[],mode:config.mode,given:[],origin:'',category:'',tag:'',kind:'',
         met:false,round:0,destinationRound:0,lens:'whole',focus:'',selected:null};
 }
 const emptyTab=()=>({ids:[null],at:0,q:''});
@@ -126,7 +127,7 @@ const lenses=()=>[
     ['strength',L('Link strength','联系强度')],['foundations',L('Shared foundations','共同基础')],['applications',L('Shared applications','共同应用')]
 ];
 function query(id,autoScale=false) {
-    return api('graph',{...options(),id,autoScale,relief:prefs.surface==='strata',radius:prefs.radius,round:prefs.round,destinationRound:prefs.destinationRound,lens:prefs.lens});
+    return api('graph',{...options(),id,autoScale,allNodes:prefs.allNodes,relief:prefs.surface==='strata',radius:prefs.radius,round:prefs.round,destinationRound:prefs.destinationRound,lens:prefs.lens});
 }
 function install(data) {
     graph=data;
@@ -244,6 +245,10 @@ function paintMap(reset) {
     const scale=macro?'L'+round+(destinationRound===round?'':' → L'+destinationRound):
         stacked&&graph.companion?'L0 + L'+graph.companion.round:L('Nodes','节点');
     const expanded=!!tabs[active].controls;
+    const ranges=[[1,L("1 hop",'一跳邻域')],[2,L("2 hops",'二跳邻域')],[3,L("3 hops",'三跳邻域')]];
+    const large=graph.total>neighborhoodLimit;
+    if (large) ranges.push([0,L('Nearby','附近')+' · '+neighborhoodLimit]);
+    ranges.push([large?'all':0,L('All nodes','全库图谱')+' · '+graph.total]);
     $('#controls').innerHTML=`<div class="toolshelf">
         <div class="map-actions">
           ${btn('down',L('Map controls','图谱控制'),'mapTools','aria-controls="mapTools" aria-expanded="'+expanded+'"')}
@@ -257,7 +262,7 @@ function paintMap(reset) {
           ${currentId?btn('focus',L('Center on selection','以当前节点为中心'),'focus'):''}
           ${btn('fit',L('Fit view','适应画布'),'fit')}
           ${(!macro||stacked)&&prefs.omit.length?btn('rotate',L("Restore hidden nodes",'恢复隐藏节点'),'unhide'):''}
-          ${graph.local&&prefs.radius<12?btn('expand',L("Load more neighbors",'继续加载周边'),'extendView'):''}
+          ${graph.local&&graph.nodes.length<neighborhoodLimit&&prefs.radius<12&&!route?btn('expand',L("Load more neighbors",'继续加载周边'),'extendView'):''}
         </div>
         <div id="selectionTools" role="group" aria-label="${L('Select and move','选区移动')}" hidden>
           ${btn('boxSelect',L('Box select (B)','矩形框选 (B)'),'pickTool','data-tool="box" aria-pressed="false"',L('Box','框选'))}
@@ -268,7 +273,7 @@ function paintMap(reset) {
         </div>
         <div id="mapTools" ${expanded?'':'hidden'}>
           <div class="range-zoom">
-            <label>${icon('graph',16)}<select aria-label="${L("Neighborhood","图谱范围")}" id="depth" ${route?'disabled':''}>${[[1,L("1 hop",'一跳邻域')],[2,L("2 hops",'二跳邻域')],[3,L("3 hops",'三跳邻域')],[0,graph.local?L("Local map",'局部快照'):L("All nodes",'全库图谱')]].map(([k,v])=>opt(k,v,depth)).join('')}</select></label>
+            <label>${icon('graph',16)}<select aria-label="${L("Neighborhood","图谱范围")}" id="depth" ${route?'disabled':''}>${ranges.map(([k,v])=>opt(k,v,large&&prefs.allNodes?'all':depth)).join('')}</select></label>
             <div class="zoom">${btn('minus',L("Zoom out",'缩小'),'out')}<button id="zoom" title="${L("Reset zoom","恢复比例")}" data-action="fit">100%</button>${btn('add',L("Zoom in",'放大'),'in')}</div>
           </div>
           <div class="lens">${icon('layers',16)}
@@ -757,12 +762,18 @@ async function edgeDialog(edge) {
     if (edge.flow) {
         const f=edge.flow;
         const visible=edge.shown!=null&&edge.shown!==f.count;
+        const trend=edge.trend;
         modal(L("Group connection",'跨单元联系'),`<div class="body">
             <p>${tag('L'+f.sourceRound,'teal')} ${esc(edge.a.title)} → ${tag('L'+f.destinationRound,'teal')} ${esc(edge.b.title)}</p>
             ${visible?`<small>${L('On canvas','当前可见')} ${edge.shown} / ${f.count}</small>`:''}
             <dl><dt>${L("Links","联系数")}</dt><dd>${f.count}</dd><dt>${L("Share","份额")}</dt><dd>${(100*f.share).toFixed(1)}%</dd>
             <dt>${L("Lift","相对基准")}</dt><dd>${f.lift.toFixed(2)}${L("×"," 倍")}</dd><dt>${L("Contributors","贡献节点")}</dt><dd>${f.contributors}</dd>
-            <dt>${L('After removing any one target','移除任一目标后至少保留')}</dt><dd>${f.survivors} ${L('contributors','个贡献节点')}</dd></dl>
+            <dt>${L('After removing any one target','移除任一目标后至少保留')}</dt><dd>${f.survivors} ${L('contributors','个贡献节点')}</dd>
+            ${trend?`<dt>${L('Prerequisite trend within this link','本条联系内的前置趋势')}</dt>
+                <dd>${trend.net>0?'→':'←'} ${L('net','净差')} ${Math.abs(trend.net)}</dd>
+                <dt>${L('Removing any one member','移除任一成员后')}</dt><dd>${trend.margin>0?
+                    L('Holds · min. lead ','方向保持 · 最小净差 ')+trend.margin:trend.margin===0?
+                    L('May tie','可能持平'):L('May reverse','可能反转')}</dd>`:''}</dl>
             <h3>${L("Source links","原始联系")}</h3>${f.contacts.map(c=>`<p>${link(c.subject)} → ${link(c.object)}　${esc(c.types.join('、'))} ${c.evidence.map(id=>btn('info',L('Inspect link','查看关系依据'),'edge','data-id="'+esc(id)+'"')).join('')}</p>`).join('')}</div>`);
         return;
     }
@@ -909,37 +920,38 @@ function queuePage(offset) {
     modal(L('Review queue','待审核'),queue.list(offset),'queue');
     queue.bind(dialog.querySelector('.queue-list'));
 }
-async function inbox(offset=0) {
+async function inbox(offset=0,preferTags=false) {
     closeSide();
     const serial=modalRevision,rows=await api('reviewQueue');
     if(serial!==modalRevision)return;
     pending={total:rows.length};
     paintSide();
-    queue=reviewQueue(rows,originName);
+    queue=reviewQueue(rows,originName,preferTags);
     queuePage(offset);
 }
 function confirmSelection(accept,single) {
     const plan=queue.plan(accept,single);
     if(!plan.items.length)return;
-    if(single&&!plan.extra&&!plan.destructive)return submitSelection(plan);
+    if(single&&!plan.extra&&!plan.destructive&&!plan.tags)return submitSelection(plan);
     confirmation=plan;
-    const label=plan.destructive?L('Confirm approval','确认通过'):accept?L('Approve','通过'):L('Reject','驳回');
+    const label=plan.tags?(accept?L('Approve tags','通过标签'):L('Reject tags','驳回标签')):
+        plan.destructive?L('Confirm approval','确认通过'):accept?L('Approve','通过'):L('Reject','驳回');
     modal(label+' · '+plan.items.length,plan.body+`<div class="foot">
         <button data-action="inboxPage" data-index="${queue.offset}">${L('Back','返回')}</button>
         <button data-action="confirmBatch" class="primary ${accept&&!plan.destructive?'':'queue-reject'}">${label}</button></div>`);
 }
-async function submitSelection({accept,items}) {
+async function submitSelection({accept,items,tags=false}) {
     if(saveBusy)return;
     const offset=queue.offset;
     saveBusy=true;
     dialog.inert=true;
     try {
-        await api('reviewMany',{items,accept,requestId:uuid()});
+        await api(tags?'reviewTags':'reviewMany',{items,accept,requestId:uuid()});
         const removed=accept?items.filter(r=>r.type==='removeNode'):[];
         await refresh(removed.length?forgetTrashed(removed):currentId);
-        await inbox(offset);
+        await inbox(offset,tags);
     } catch(e) {
-        if(['Review conflict','Revision conflict','Pending endpoints','Removal version changed','Removal target unavailable'].includes(e.message))await inbox(offset);
+        if(['Review conflict','Revision conflict','Pending endpoints','Removal version changed','Removal target unavailable'].includes(e.message))await inbox(offset,tags);
         throw e;
     } finally {dialog.inert=false;saveBusy=false;}
 }
@@ -955,7 +967,11 @@ function affectedRows(rows) {
 async function review(index) {
     const r=queue.items[index],serial=modalRevision;
     let content,comparison,affected;
-    if (r.type==='removeNode'||r.type==='removeLink') {
+    if (r.type==='tag'){
+        content=`<div class="tag-review"><h2>${icon('tag',18)} ${esc(r.value)}</h2>
+            <small>${L('Proposed for','申请使用此标签的节点')} · ${r.targets.length}</small>
+            ${r.targets.map(n=>`<p>${esc(n.title)} <small>${esc(n.id)} · v${n.version}</small></p>`).join('')}</div>`;
+    } else if (r.type==='removeNode'||r.type==='removeLink') {
         const node=r.type==='removeNode';
         const target=await api(node?'read':'assertion',{id:r.id,...(node?{limit:4000000}:{})});
         if(target.version!==r.version)throw Error('Review conflict');
@@ -970,7 +986,9 @@ async function review(index) {
     } else if (r.type==='node') {
         const [draft,placement,links]=await Promise.all([api('read',{id:r.id,limit:4000000}),api('locate',{id:r.id,limit:4}),api('affected',{id:r.id})]);
         affected=links;
-        content=draftHtml(draft)+L("<h3>Placement</h3>",'<h3>位置候选</h3>')+placement.candidates.top.map(c=>link(c.id)).join(' · ');
+        const requests=queue?.proposals.get(r.id);
+        const separate=requests?`<p class="tag-review"><small>${L('Separate tag review','标签单独审核')} · ${requests.map(esc).join(' · ')}</small></p>`:'';
+        content=draftHtml(draft)+separate+L("<h3>Placement</h3>",'<h3>位置候选</h3>')+placement.candidates.top.map(c=>link(c.id)).join(' · ');
     } else {
         const detail=await api('pendingLink',{id:r.id,version:r.version,batch:r.batch});
         content=facts({...r,...detail});
@@ -1031,7 +1049,7 @@ async function openView(index) {
     const row=saved('views',[])[index];
     if (!row) return favorites();
     const before={...prefs};
-    Object.assign(prefs,{predicateFilter:undefined},row.prefs);
+    Object.assign(prefs,{allNodes:false,predicateFilter:undefined},row.prefs);
     const {selected,round,destinationRound}=row.prefs;
     try {
         workspace.classList.remove('reading','wide');
@@ -1059,6 +1077,8 @@ function legend() {
         <path d="M1 8H35" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="${dash||'none'}"/></svg>${label}</span>`;
     const stacked=!route&&prefs.surface==='strata';
     const guides=[key(L('Pending review','待复核'),'9 4'),key(L('Unmet condition','条件未成立'),'3 4')];
+    if ($('#network .current')) guides.push(`<span><svg class="sample" viewBox="0 0 36 16" aria-hidden="true">
+        <path d="M1 8H35" stroke="currentColor" opacity=".22" stroke-width="10"/><path d="M12 4L16 8L12 12M19 4L23 8L19 12" stroke="currentColor" stroke-width="2" fill="none"/></svg>${L('Field trend · prerequisite to use','领域趋势 · 前置到应用')}</span>`);
     if (graph.analysis&&(macro||stacked)) guides.push(`<span><svg class="sample" viewBox="0 0 36 16" aria-hidden="true">
         <circle cx="18" cy="8" r="6" stroke="currentColor" stroke-width="1.8" stroke-dasharray="3 2" fill="none"/></svg>${L('Nearby group','相近单元')}</span>`);
     if (stacked) guides.push(key(L('Membership','成员归属'),'1 4'));
@@ -1272,6 +1292,7 @@ async function handle(button,event) {
         case 'openView': return openView(+index);
         case 'forgetView':quiet('views',saved('views',[]).filter((_,i)=>i!==+index));return favorites();
         case 'inbox': return inbox();
+        case 'queueTab':queue.switchList();return queuePage(queue.offset);
         case 'inboxPage':return queuePage(+index);
         case 'approveBatch':case 'rejectBatch':return confirmSelection(action==='approveBatch');
         case 'confirmBatch':return submitSelection(confirmation);
@@ -1492,8 +1513,21 @@ document.addEventListener('change',e=>{
         prefs.round=prefs.destinationRound=Number(e.target.value);
         guard(()=>select(currentId,{show:false,reset:true}));
     }
-    if (e.target.id==='depth') { prefs.depth=Number(e.target.value);prefs.focus=currentId;paintMap(true); }
+    if (e.target.id==='depth') guard(()=>changeRange(e.target));
 });
+async function changeRange(control) {
+    const before={...prefs},allNodes=control.value==='all';
+    Object.assign(prefs,{allNodes,depth:allNodes?0:Number(control.value),focus:currentId});
+    if (allNodes===before.allNodes) return paintMap(true);
+    control.disabled=true;
+    control.setAttribute('aria-busy','true');
+    try {
+        await select(currentId,{show:false,reset:true});
+    } catch(error) {
+        if(control.isConnected){prefs=before;paintMap(false);}
+        throw error;
+    }
+}
 document.addEventListener('keydown',e=>{
     const mod=e.ctrlKey||e.metaKey;
     if (workspace.inert) return;
@@ -1617,7 +1651,7 @@ async function returnToMap() {
     workspace.hidden=false;
     if (oldConfig?.surface!==config.surface) prefs.surface=config.surface;
     if (oldConfig?.mode!==config.mode) prefs.mode=config.mode;
-    if (oldConfig?.depth!==config.depth) prefs.depth=config.depth;
+    if (oldConfig?.depth!==config.depth) {prefs.depth=config.depth;prefs.allNodes=false;}
     localize();
     const previous=route?.request;
     await refresh();

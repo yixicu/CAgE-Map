@@ -2,10 +2,55 @@ import {field,kind} from './icons.mjs';
 import {config} from './preferences.mjs';
 import {arrange} from './branches.mjs';
 import {onSphere} from './space.mjs';
-import {flowEdge,representatives} from './relief.mjs';
+import {flowEdge,flowDirections,representatives} from './relief.mjs';
 
 const clamp=(x,lo,hi)=>Math.max(lo,Math.min(hi,x));
-const vertexCount=160;
+// Evaluate a bounded set of screen-space drop positions once. Other nodes, including pins, stay put.
+export function tidyDrop({nodes,edges,current},n,width,height,travel) {
+    const limit=Math.min(travel*.45,28,Math.max(12,n.r*2.65));
+    const near=[];
+    let overlap=false;
+    for(const q of nodes) {
+        if(n===q)continue;
+        const a=(q.u-n.u)*width,b=(q.v-n.v)*height,gap=n.r+q.r;
+        const clearance=gap+Math.min(5,.45*n.r);
+        if(Math.abs(a)>limit+clearance||Math.abs(b)>limit+clearance)continue;
+        if(Math.hypot(a,b)<gap)overlap=true;
+        near.push({a,b,clearance});
+    }
+    if(!overlap||limit<1)return [0,0];
+    const x=(n.u-.5)*width,y=(n.v-.5)*height,links=[];
+    const along=(x,y)=>current?(current.vertical?y:x):Math.hypot(x,y);
+    for(const e of edges){
+        const q=e.a===n?e.b:e.b===n?e.a:null;
+        if(!q||q===n)continue;
+        const a=(q.u-.5)*width,b=(q.v-.5)*height;
+        links.push({a,b,distance:along(a,b),weight:field(n)===field(q) ? .64 : .24,
+            order:(e.order||0)*(e.a===n?1:-1)});
+    }
+    function loss(dx,dy){
+        let cost=1.1*Math.hypot(dx,dy);
+        for(const {a,b,clearance} of near)cost+=4*Math.max(0,clearance-Math.hypot(a-dx,b-dy))**2;
+        const distance=along(x+dx,y+dy);
+        for(const link of links){
+            cost+=link.weight*Math.hypot(x+dx-link.a,y+dy-link.b)/links.length;
+            const inward=(distance-link.distance)*link.order;
+            if(inward>0)cost+=Math.min(inward+6,24)/Math.sqrt(links.length);
+        }
+        return cost;
+    }
+    let best=loss(0,0),shift=[0,0];
+    for(let r=1;r<=4;r++)for(let i=0;i<16;i++){
+        const theta=(i+.25*r)*Math.PI/8;
+        const dx=limit*r/4*Math.cos(theta),dy=limit*r/4*Math.sin(theta);
+        const cost=loss(dx,dy);
+        if(cost<best){best=cost;shift=[dx,dy];}
+    }
+    return shift;
+}
+export const neighborhoodLimit=50;
+// @ cannot start a node or a macro group ID. Individual pins stay relative to this offset.
+export const fieldKey=name=>'@field/'+name;
 const tones=new Map(Object.entries({
     使用:'#9fb7de',前提:'#e39aab',导出:'#80c7b8',定义依赖:'#c0a1dc',实例:'#e4b882',化为:'#aaca90',例证:'#db9b82',类比:'#87c1d2',
     Uses:'#9fb7de',Premise:'#e39aab',Implies:'#80c7b8',Defines:'#c0a1dc',Example:'#e4b882',Analogy:'#87c1d2',
@@ -18,11 +63,37 @@ export function relationColor(type) {
     return `hsl(${(h>>>0)%360} 48% 71%)`;
 }
 
-// Only draw a bounded neighbourhood. Never merge parallel assertions in storage.
+// Rank one hop at a time. Each parent contributes at most once, even with parallel links.
+function neighborhood(queue,map,center,depth,budget) {
+    const primary=field(center),shared=new Set([primary,...(center.facets.secondaryFields??[])]);
+    const affinity=n=>field(n)===primary?2:Number(shared.has(field(n))||!!n.facets.secondaryFields?.some(f=>shared.has(f)));
+    for(let first=0;first<queue.length;){
+        const next=[],end=queue.length;
+        for(;first<end;first++){
+            const n=queue[first];
+            if(depth&&n.level>=depth)continue;
+            for(const id of n.neighbours){
+                const near=map.get(id);
+                if(near.level===Infinity){
+                    near.level=n.level+1;near.parent=n;
+                    near.affinity=affinity(near);near.via=0;
+                    next.push(near);
+                }
+                if(near.level===n.level+1)near.via++;
+            }
+        }
+        next.sort((a,b)=>b.affinity-a.affinity||b.via-a.via||
+            b.neighbours.size-a.neighbours.size||(a.id<b.id?-1:a.id>b.id?1:0));
+        for(const n of next)queue.push(n);
+        if(queue.length>budget)break;
+    }
+}
+
+// Only the view is sampled. Retain every assertion between the selected endpoints.
 export function scene(data,settings,names,tint) {
     const {origin,category,met,route}=settings;
     const focus=route?.ids[0]||settings.focus;
-    const depth=focus?settings.depth:0;
+    const depth=focus&&!settings.allNodes?settings.depth:0;
     const macro=settings.surface!=='strata'&&!route&&(data.round!==0||data.destinationRound!==0);
     const onPath=new Set(route?.ids);
     const pathEdges=new Set(route?.edgeIds);
@@ -37,6 +108,14 @@ export function scene(data,settings,names,tint) {
             return {...n,id:group.id,group,title};
         });
         edges=data.flows.map((f,i)=>flowEdge(f,i,relationColor));
+        // The drawn arrow follows the assertion. Placement follows prerequisites.
+        if(data.round===data.destinationRound){
+            const {net,margins}=data.directions??flowDirections(data.flows,data.edges);
+            for(const [i,edge] of edges.entries()){
+                if(settings.mode==='network')edge.order=Math.sign(net[i]);
+                if(margins[i]!=null)edge.trend={net:net[i],margin:margins[i]};
+            }
+        }
     }
     const map=new Map(nodes.map(n=>[n.id,{...n,neighbours:new Set(),color:tint(n),level:Infinity}]));
     edges=edges.filter(e=>map.has(e.subject)&&map.has(e.object));
@@ -53,7 +132,9 @@ export function scene(data,settings,names,tint) {
     if (route) for (const id of route.ids.slice(1)) if (map.has(id)) queue.push(map.get(id));
     for (const n of queue) n.onPath=onPath.has(n.id);
     queue.forEach((n,i)=>n.level=route&&i>0?1:0);
-    for (const n of queue) {
+    const limited=(settings.allNodes===false||route)&&nodes.length>neighborhoodLimit;
+    if(limited)neighborhood(queue,map,center,depth,neighborhoodLimit+settings.omit.length);
+    else for (const n of queue) {
         if (depth && n.level>=depth) continue;
         for (const id of n.neighbours) {
             const near=map.get(id);
@@ -63,10 +144,10 @@ export function scene(data,settings,names,tint) {
             queue.push(near);
         }
     }
-    if (!depth) for (const n of map.values()) if (n.level===Infinity) { n.level=3; queue.push(n); }
+    if (!depth&&(!limited||!focus&&queue.length<=neighborhoodLimit)) for (const n of map.values()) if (n.level===Infinity) { n.level=3; queue.push(n); }
     // Hide after traversal so a hidden junction does not silently hide its neighbours.
     const shown=macro?queue:queue.filter(n=>n.onPath||!settings.omit.includes(n.id));
-    nodes=shown.slice(0,vertexCount);
+    nodes=limited?shown.slice(0,Math.max(neighborhoodLimit,onPath.size)):shown;
     const ids=new Set(nodes.map(n=>n.id));
     edges=edges.filter(e=>ids.has(e.subject)&&ids.has(e.object)).map(e=>({...e}));
     const same=new Map();
@@ -85,7 +166,7 @@ export function scene(data,settings,names,tint) {
     return {nodes,edges,center,macro,cross,truncated:shown.length>nodes.length};
 }
 
-function layout({nodes,edges,center,cross},w,h,pins,mode,unit) {
+function layout({nodes,edges,center,cross},w,h,pins,mode,unit,base) {
     if (!center) return;
     for (const n of nodes) {
         n.r=n===center?18:Math.min(15,6+Math.sqrt(n.neighbours.size)*2+(n.group?Math.log2(n.group.members.length):0));
@@ -104,11 +185,10 @@ function layout({nodes,edges,center,cross},w,h,pins,mode,unit) {
         }));
         return;
     }
-    arrange(nodes,edges,w,h,mode,config);
-    if(mode==='layers')return;
+    const current=arrange(nodes,edges,w,h,mode,config,base);
+    if(mode==='layers'||edges.length>240)return current;
     // Test just the nearby obstacles once per edge. A curve can clear a sibling
     // even when the straight chord of a wide branch passes through it.
-    if (edges.length>240) return;
     // Keep a clear span straight. A mandatory bend makes adjacent spokes cross again.
     const candidates=[0,12,-12,27,-27,65,-65,95,-95,130,-130,165,-165];
     const cost=new Float64Array(candidates.length);
@@ -137,6 +217,7 @@ function layout({nodes,edges,center,cross},w,h,pins,mode,unit) {
         for(let i=1;i<count;i++)if(cost[i]<cost[best])best=i;
         e.bend=candidates[best];
     }
+    return current;
 }
 // Each tab keeps a bounded set of world frames. BFS only controls visibility.
 // A smaller window, a different focus and opening the reader must not rerun the solver.
@@ -156,19 +237,20 @@ export function place(data,model,settings,names,tint,tab,pinKey,pins,w,h) {
     const {ratio,points,bends}=space;
     // Changing the actual graph can turn an old leaf into a hub. Rebuild the
     // automatic frame, but never mistake navigation or a local page for an edit.
+    let source;
     if(!settings.route) {
-        const topology=data.local||data.nodes.length>vertexCount?data.total:JSON.stringify([
+        source=data.local?data.total:JSON.stringify([
             data.nodes.map(n=>[n.id,field(n)]),
-            data.edges.map(e=>[e.subject,e.object,e.order,!e.inherited&&e.verdict==='met']),
-            model.macro?data.groups.map(g=>[g.id,g.members]):null
+            data.edges.map(e=>[e.subject,e.object,e.order,!e.inherited&&e.verdict==='met'])
         ]);
+        const topology=model.macro?source+'|'+JSON.stringify(data.groups.map(g=>[g.id,g.members])):source;
         if(space.topology!==undefined&&space.topology!==topology){points.clear();bends.clear();}
         space.topology=topology;
     }
     if (model.nodes.some(n=>!points.has(n.id))) {
-        const full=scene(data,{...settings,route:null,focus:'',depth:0,omit:[],hidden:[],kind:'',category:'',tag:'',origin:'',met:false},names,tint);
-        const known=new Set(full.nodes.map(n=>n.id));
-        const seed=model.nodes.every(n=>known.has(n.id))?full:model;
+        const clipped=settings.route||settings.allNodes===false&&data.nodes.length>neighborhoodLimit;
+        // Solve on a copy. Do not mutate the displayed model or drop the current local focus.
+        const seed=scene(data,clipped?settings:{...settings,focus:'',depth:0,omit:[],hidden:[],kind:'',category:'',tag:'',origin:'',met:false},names,tint);
         const count=seed.nodes.length;
         const area=Math.max(370000,count*17200,seed.cross?count**2*2900*ratio:0);
         const width=Math.max(560,Math.sqrt(area*ratio),480*ratio),height=width/ratio;
@@ -180,7 +262,13 @@ export function place(data,model,settings,names,tint,tab,pinKey,pins,w,h) {
             if (p&&pin?.length===2) fixed[n.id]=pin.map(v=>.5+(v-.5)/k);
             else if (p) fixed[n.id]=[.5+(p.u-.5)/k,.5+(p.v-.5)/k];
         }
-        layout(seed,width,height,fixed,settings.mode,k*Math.min(w,h*ratio)/width);
+        const full=!clipped&&!data.local&&settings.mode==='network';
+        const reuse=cache.base?.source===source&&cache.base?.axis===config.axis&&cache.base?.ratio===ratio;
+        const base=full&&seed.macro?{data,frame:reuse?cache.base.frame:null}:null;
+        space.current=layout(seed,width,height,fixed,settings.mode,k*Math.min(w,h*ratio)/width,base);
+        if(full&&space.current?.frame)cache.base={source,axis:config.axis,ratio,frame:space.current.frame};
+        space.complete=seed.nodes.length;
+        space.links=seed.edges.length;
         const fresh=[];
         for (const n of seed.nodes) {
             const p=points.get(n.id)??{u:.5+(n.x/width-.5)*k,v:.5+(n.y/height-.5)*k};
@@ -202,16 +290,22 @@ export function place(data,model,settings,names,tint,tab,pinKey,pins,w,h) {
         }
         seed.nodes.forEach((n,i)=>points.set(n.id,fresh[i]));
         for (const e of seed.edges) bends.set(e.id,e.bend);
-        if (points.size>640) {
-            for (const id of points.keys()) if (!seed.nodes.some(n=>n.id===id)) points.delete(id);
+        if (points.size>640&&points.size>seed.nodes.length) {
+            const known=new Set(seed.nodes.map(n=>n.id));
+            for (const id of points.keys()) if (!known.has(id)) points.delete(id);
             bends.clear();
         }
+    }
+    if(space.current&&model.nodes.length===space.complete&&model.edges.length===space.links&&!settings.route){
+        model.current=space.current;
     }
     for (const n of model.nodes) {
         Object.assign(n,points.get(n.id));
         const p=pins[n.id];
         if (p?.length===2) [n.u,n.v]=p;
         if (p?.length===3) n.unit=p;
+        const offset=pins[fieldKey(field(n))];
+        if(offset?.length===2){n.u+=offset[0];n.v+=offset[1];}
     }
     for (const e of model.edges) e.bend=bends.get(e.id)??e.bend;
     return ratio;

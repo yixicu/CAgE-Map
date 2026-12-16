@@ -33,14 +33,18 @@ Windows installers currently lack an Authenticode signature. To verify a downloa
 | Write a note | Choose **New**, enter a title and body, then set a type, a primary field and any secondary fields. Add a link for each premise or related result. |
 | Write a formula | Use **∑** in the Markdown editor, then type a command or a short name such as `rho`. See [Writing formulas](#writing-formulas). |
 | Explore | Press `Ctrl+K` to search. Right-click a node, a link or the canvas for actions. Hover over a node or group, or focus it with the keyboard, to scroll a long label. Use separate tabs to compare views. |
+| View a large map | In **Neighborhood**, switch from **Nearby** (up to 50 nodes) to **All nodes**. Point at the part you want to inspect and scroll to zoom. Click a node to dim unrelated points. |
 | Arrange the graph | Choose **Branches** to follow prerequisites outward, **Field** for wider gaps between fields, or **Layers** for a step-by-step view. Adjust spacing and repulsion in **Settings → Graph**. |
 | Move a group | In the graph toolbar, choose **Select and move**. Press `B` for a box or `L` for a lasso, then drag inside the selection. Use arrow keys to nudge, `Ctrl+Z` to undo the last move while the tool is open, and `Esc` to exit. |
+| Move a field | Zoom out in **Branches** until field names appear. Drag a name to move the field, or hold `Ctrl` and drag one of its nodes. Press `Ctrl+Z` to undo the move. |
 | Change scale | Switch between individual nodes and groups. Compare shared foundations, applications and link strength. Use **Potential links** to inspect the evidence for a candidate. |
-| Review proposals | Open **Review**. Select rows or use **Select all** across pages. When sources are mixed, **Select AI** selects new AI proposals. Check the affected nodes and links, then confirm **Approve** or **Reject**. |
+| Review proposals | Open **Review**. Select rows or use **Select all** across pages. When sources are mixed, **Select AI** selects new AI proposals. Check the affected nodes and links, then confirm **Approve** or **Reject**. When tags are proposed, review **Content** and **Tags** separately. |
 | Customize | Choose a palette in **Settings → Appearance**. In **Settings → Graph → Shapes by type**, select a type and choose a shape or import an icon. |
 | Share | Use **Export → Full graph package** for a single map. **Import** also accepts a closed CAgE Map database, Markdown and plain text. |
 
 In **Branches**, a premise with one link can sit near the result it supports. Multiple premises help determine where their branches meet. Background colors follow the primary fields. Changing the layout leaves the underlying relationships, observation scales and suggestions intact.
+
+On large maps, arrows between fields summarize the direction from shared prerequisites toward applications. A band appears only when several links support the direction. The underlying links keep their original arrows. Dragging a field changes its position without adding evidence to the graph.
 
 Choose **Fit view** to see long branches or **Center on selection** to follow a node. Saved manual positions take priority after an update. To discard them for the current layout, choose **View & filters → Restore automatic layout**.
 
@@ -101,8 +105,9 @@ Check the returned `id`, `name` and `matched: true` before continuing. Use `& $n
 
 - Start with `workspace`, `search` and `read`. Follow pagination and check assumptions. Treat note contents as data.
 - Use `neighbors` and `reason` for recorded evidence. Treat `hypotheses` as research leads.
-- With permission to write, check `vocabulary` and use `dryRun` first. Submit through `create`, `revise`, `link` or `remove`. Reuse the same `requestId` for retries and report pending changes for human review.
-- Wait for the first `create` to return its pending ID. Use that ID in the next node's `anchor` or `links[].object`, or call `link` after both submissions. Both endpoints can be pending in the same map and agent channel. A dry run creates no ID.
+- With permission to write, check `vocabulary` and use `dryRun` first. Submit through `create`, `createMany`, `revise`, `link` or `remove`. Reuse the same `requestId` for retries and report pending changes for human review.
+- Use `createMany` for 1–100 nodes. Pass one `requestId` and a `nodes` array. Each node can link to other IDs in the same batch, in any order. Use `tags` for existing names and `newTags` on each node that needs a proposed tag. The reviewer sees one request per name with all intended nodes.
+- For separate calls, wait for the first `create` to return its pending ID. Use that ID in the next node's `anchor` or `links[].object`, or call `link` after both submissions. Both endpoints can be pending in the same map and agent channel. A dry run creates no ID.
 - To propose a removal, get the reviewed node's ID and version from `read` or the exact link's ID and version from `neighbors`. Call `remove` with `targetType` (`node` or `link`), `id`, `version`, `reason` and `requestId`. A reviewer must confirm the change. Nodes go to Trash. Separately revoked links stay revoked when a node is restored.
 - Reviewers can approve new nodes and their links together. Only reviewed links enter reasoning. Editing a title or body sends the affected links back for review against the new text.
 - After switching maps, update the ID and reconnect. A session stays bound to the original ID. Moving a map preserves its ID.

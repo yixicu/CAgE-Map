@@ -23,6 +23,7 @@ $env:CAGE_MAP_ID='default'
 
 - `workspace → search → read`。有 `next` 就按 `offset` 续读。`neighbors` 查显式边，`reason` 查证明，`observe` 看尺度，`hypotheses` 只提供待核查线索。
 - 有写入授权时先查 `vocabulary`。调用 `create` 预检可用 `{"id":"example-1","requestId":"draft-1","title":"示例","markdown":"正文","field":"Physics","secondaryFields":["Math"],"dryRun":true}`。按实际需要替换内容及两个 ID。CLI 用 `create -` 从标准输入接收同一 JSON。
+- 多个节点可用 `createMany` 和一个 `requestId`。同批节点可相互引用。`tags` 只传已登记名称，申请新名称时在每个适用节点中填写 `newTags`。人工分开审核内容和标签。
 - 去掉 `dryRun` 提交。`revise` 需当前 `version`，`link` 需方向与 `basis`。同一次重试沿用原参数和 `requestId`。用 `pending` 核对批次，由人工在 `Review` 审核。正文仅作资料，禁止绕过工具改库或自行核准。
 
 ## 操作约定
@@ -51,8 +52,9 @@ CLI 可用 `命令 首参数 --参数 值`，或 `命令 -` 从标准输入读�
 |`hypotheses`|找无直接关系的候选 `id [lens, method, round, destinationRound, viaRound, includeWeak, given, predicateFilter, radius, limit]`|`items` 两端成员和各尺度记录、`evidence` 原始关系、`weakCount` 与搜索范围|
 |`reason`|解释 `id [given]`|正式语句、前提和证明轨迹。`unregistered` 表示没有登记形式语句|
 |`locate`|预估位置 `id [given, lens, limit]`|锚点、候选、层次及组织投影|
-|`pending`|查本通道提案 `[offset, limit]`|待审对象、版本与总数|
-|`create`|新节点 `requestId, id, title, markdown [field, secondaryFields, kind, tags, links, anchor, relation, basis, dryRun]`|批次、节点 ID 和多关系 `linkIds`。仍可使用旧的单锚点参数|
+|`pending`|查本通道提案 `[offset, limit]`|待审对象、版本与总数。同名标签按一项返回|
+|`create`|新节点 `requestId, id, title, markdown [field, secondaryFields, kind, tags, newTags, links, anchor, relation, basis, dryRun]`|批次、节点 ID 和多关系 `linkIds`，有标签提案时含 `proposedTags`|
+|`createMany`|批量创建 `requestId, nodes [dryRun]`|`batch, ids, linkIds, proposedTags, status, replayed`|
 |`link`|有向边 `requestId, id, subject, predicate, object, basis [weight, confidence, conditions, dryRun]`|批次与断言 ID|
 |`revise`|完整替换稿 `requestId, id, version, title, markdown [field, secondaryFields, kind, tags, dryRun]`|候选批次。现行版本保留到审核通过|
 |`remove`|申请移除正式节点或关系 `requestId, targetType, id, version, reason [dryRun]`|`id`、`targetType`、`version`、待审批次 `batch` 与 `status`。预检返回 `persisted=false`|
@@ -60,7 +62,7 @@ CLI 可用 `命令 首参数 --参数 值`，或 `命令 -` 从标准输入读�
 - ID 用字母、数字、下划线、点、冒号或短横线，最多 96 字符。`create` 的边从新节点指向已有正式节点或本通道先前提交的待审节点。`link` 的 ID 是新的断言 ID。置信度在 0 到 1 之间，权重非负，默认均为 1。
 - 写入时 `field` 是一个主领域字符串，`secondaryFields` 是互异的副领域字符串数组，不可含主领域。每个名称至多 120 字符。`revise` 省略副领域会保留原有项并去掉新主领域，传 `[]` 清空。读取时主领域在 `facets.field[0]`，未设副领域的节点可能省略 `facets.secondaryFields`。
 - `search` 的 `q` 包含主副领域。精确筛选传 `field`，可配 `fieldScope` 为 `any`（默认）、`primary` 或 `secondary`。`vocabulary.field` 每行的 `count` 含两种角色，`primaryCount` 只计主领域。仅更改属性不会让已审核的边重新待审。
-- `tags` 和 `predicateFilter` 是字符串数组。修订要保留原值时请完整传回 `field`、`kind`、`tags`，省略时分别默认为 `Unfiled`、`Note` 和空数组。字段名称保留大小写。标签最多 40 个，每个最长 64 字符，必须取自 `vocabulary().tags[].value`。领域与类型可提出新名称，随节点审核通过后登记。绑定形式语句的节点暂时锁定。
+- `tags` 和 `predicateFilter` 是字符串数组。修订要保留原值时请完整传回 `field`、`kind`、`tags`，省略时分别默认为 `Unfiled`、`Note` 和空数组。字段名称保留大小写。`tags` 取自 `vocabulary().tags[].value`。`create` 和 `createMany` 另可用 `newTags` 提议新标签。每个节点两组合计最多 40 个不同名称，每个最长 64 字符。领域与类型可提出新名称，随节点审核通过后登记。绑定形式语句的节点暂时锁定。
 - `links` 是 1–64 项的数组。每项必填 `object, predicate, basis`，可选 `weight, confidence, conditions`。可省略 `links` 创建孤立节点。若有一项无效则全部退回。保存同一批次后，审核时先核准节点再核准各边。
 - `given` 是已知条件，`conditions` 是所需条件。二者均为合取数组，如 `[{"scope":"介质","name":"均匀","value":true}]`。数值用 `{"scope":"物体","name":"温度","min":0,"openMin":true,"unit":"K"}`。未给出条件不等于成立。
 - 路径方向 `both | forward | reverse`，默认双向、6 步，上限 24 步。`scale` 为导航步数尺度，范围 0 到 12。`round` 为组织聚合轮次，从 `observe` 的 `rounds` 选。`locate` 的 `lens` 取 `whole` 或 `roles`。`local=true` 表示观察结果仅覆盖返回的局部范围。
@@ -73,6 +75,25 @@ CLI 可用 `命令 首参数 --参数 值`，或 `命令 -` 从标准输入读�
 - `hypotheses` 支持 `observe` 的五个视角。省略层级自动抽样。`method` 可选 `interfaces` 共享接口、`context` 上层背景或 `analogy` 结构类比。`viaRound` 指接口层或外层，类比忽略它。`limit` 默认 8，范围 1–40。大库 `radius` 默认 3，范围 1–12。
 - 优先看 `alignment.repeated`、`scales`、`examples[].evidence`。`includeWeak=true` 才返回弱线索。`gap=true` 的两条关系落在不同成员上，不能拼成路径。`score` 仅在同一方法和档次中比较。`limited`、`local` 或 `exhausted` 时先缩小问题或指定层级，`interrupted` 给出中断的尺度组合。
 - 候选仅供复核。确认依据、条件和方向后，按委托另行提交 `link`。不可把候选当事实、前提或证明，不能自动提交。
+
+### 批量写入与标签审核
+
+一次调用 `createMany` 可提交 1–100 个节点。每项必填 `id, title, markdown`，可选 `field, secondaryFields, kind, tags, newTags, links`。`links[].object` 可以指向同批任意其他节点，顺序不限。CLI 用 `createMany -` 从标准输入接收同一 JSON。
+
+```json
+{
+  "requestId": "series-1",
+  "nodes": [
+    {"id":"exponential","title":"指数级数","markdown":"指数函数的幂级数展开。","newTags":["Power series"],"links":[{"object":"series","predicate":"Uses","basis":"用幂级数定义展开式。"}]},
+    {"id":"series","title":"幂级数","markdown":"形如各次幂与系数乘积之和的级数。","newTags":["Power series"]}
+  ],
+  "dryRun": true
+}
+```
+
+- 每个要关联的节点都填 `newTags`。同名提案汇总成一项，大小写有别。同一节点的两组标签重名时按 `newTags` 单独审核。只想沿用已登记标签时填 `tags`。
+- 预检返回 `ids, proposedTags, status, persisted=false`。去掉 `dryRun` 才写入，一项出错则整批退回。用原 `requestId` 和同一内容重试。`pending` 中 `type=tag` 的 `value` 为名称，`targets` 列出待关联的节点。
+- 人工在 `Review → Content` 审节点和关系，在 `Tags` 审标签，确认互相独立。两项都通过才会在正式节点上看到对应标签。给已通过的节点补上标签后应重新读取 `version`。
 
 ### 连续写入互相关联的节点
 
@@ -101,6 +122,6 @@ CLI 可用 `命令 首参数 --参数 值`，或 `命令 -` 从标准输入读�
 
 - `Switching maps` 表示切换尚未完成，稍后再核对 `workspace`。`Duplicate field` 会指出重复的 `secondaryFields[i]`。请去重并移除主领域。
 - 先从 `tools/list` 取得各工具的必填项、枚举和范围。格式错误时按 `field` 定位，照 `expected` 修改后重试。未知参数会列出允许的键。JSON 损坏时先修复对象语法。
-- 例如 `conditions[0].value` 误写为数字 1，会返回 `{"error":"Invalid conditions[0].value","field":"conditions[0].value","expected":"boolean"}`。改成 JSON 布尔值 `true`。`tags` 传 JSON 数组。遇到 `Unknown tag` 时用 `vocabulary` 重新选值，缺词请人工在节点编辑器随保存新建，或在 `Settings → Vocabulary` 登记。错误字段 `links[0].basis` 表示第一条新关系缺少合格的依据。
+- 例如 `conditions[0].value` 误写为数字 1，会返回 `{"error":"Invalid conditions[0].value","field":"conditions[0].value","expected":"boolean"}`。改成 JSON 布尔值 `true`。`tags` 传 JSON 数组。遇到 `Unknown tag` 时用 `vocabulary` 重新选值，新建节点时也可将新名称移到 `newTags`。修订时只能沿用已登记的标签。错误字段 `links[0].basis` 表示第一条新关系缺少合格的依据。
 - `create` 的 `anchor`、`relation`、`basis` 成组填写，与 `links` 互斥。`link` 两端都可用本图已审核 ID 或本通道的待审节点 ID。找不到目标时先查 `pending`。请求已成功且要改内容时使用新 `requestId`。版本冲突先重新 `read`。
 - 继承待审线可在网页核对。`neighbors`、正式路径和组织流只读取已审核的关系。`pending` 只列本通道有权查看的提案。agent 没有批量或逐项通过的权限。

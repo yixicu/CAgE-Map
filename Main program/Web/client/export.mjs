@@ -10,15 +10,23 @@ export function download(name,data) {
 
 function snapshot(board,w,h) {
     const copy=board.cloneNode(true);
+    // Bake a composited pan or wheel preview into the drawing, keeping the page background fixed.
+    if(board.style.transform){
+        const world=copy.querySelector('.world');
+        world.setAttribute('transform',new DOMMatrix(board.style.transform)+' '+world.getAttribute('transform'));
+        copy.style.transform='';
+    }
     const elements=copy.querySelectorAll('*');
-    const keys=['opacity','visibility','fill','stroke','stroke-width','stroke-dasharray',
+    const keys=['opacity','visibility','fill','stroke','stroke-width','stroke-dasharray','vector-effect',
         'stroke-linecap','stroke-linejoin','font-family','font-size','font-weight','text-anchor','dominant-baseline','paint-order'];
     board.querySelectorAll('*').forEach((source,i)=>{
         const node=elements[i];
         node.removeAttribute('tabindex');
         if (!source.matches('g,text,circle,rect,path,ellipse')) return;
         const style=getComputedStyle(source);
+        if(source.matches('.caption')&&style.transform!=='none')node.setAttribute('transform',style.transform);
         for (const key of keys) {
+            if(key==='vector-effect'&&style.vectorEffect!=='non-scaling-stroke')continue;
             if (key==='opacity'&&style.opacity==='1') continue;
             if (key==='visibility'&&style.visibility==='visible') continue;
             if (key.startsWith('stroke-')&&style.stroke==='none') continue;

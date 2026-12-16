@@ -195,5 +195,9 @@ export function buildAffinity(names:string[],index:Map<string,number>,facts:read
     const best=levels.reduce((a,b)=>quality(b)>quality(a)+1e-12 ? b : a,levels[0]);
     const summary={method,recommended:best?.round,resolution,modularity:best?.modularity,candidates,
         pairs:pairs.length,skippedAnchors:skipped,trimmed,limited:skipped>0||trimmed>0,comparisons:work};
-    return {levels,summary,peers,describe};
+    // Stream exactly the retained affinities, including cutoffs and ties. No second pair search.
+    function visitPairs(visit:(a:string,b:string,score:number)=>void) {
+        for (const {from,to,score} of pairs) visit(names[from],names[to],score);
+    }
+    return {levels,summary,peers,describe,visitPairs};
 }

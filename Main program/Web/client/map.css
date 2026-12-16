@@ -97,10 +97,12 @@ main { flex:1; min-width:0; display:flex; flex-direction:column }
 .sky-field { font:600 12px var(--map-font); letter-spacing:1.6px; opacity:.82 }
 .world.stargazing .tints { opacity:var(--fade,0) }
 .light-canvas .world.stargazing .tints { opacity:calc(.65 * var(--fade,0)) }
-.stargazing .point:not(.chosen) .caption { transform:scale(var(--caption-scale,1)) }
+:is(.stargazing,.sphere) .point:not(.chosen) .caption { transform:scale(var(--caption-scale,1)) }
 .stargazing .point.remote:not(.contact,.resting,.peer,:focus) { opacity:.65 }
 .stargazing .point.remote .dot { stroke-width:.6px }
 .stargazing .point.remote .caption { display:none }
+/* Shrink the symbol, keep a useful pointer target on local stars. */
+.stargazing .point:not(.chosen,.remote) .target { r:clamp(19px,calc(12px * var(--caption-scale,1)),48px) }
 .world.stargazing .arc.distant:not(.direct,.on-route,.near,.hover-link,:focus-visible) { opacity:calc(var(--edge-opacity)*.12) }
 .world.stargazing .arc.distant:not(.direct,.on-route,.near,.hover-link,:focus-visible) .arrows { visibility:hidden }
 .stargazing .ground-shadow { opacity:.48 }
@@ -205,6 +207,19 @@ main { flex:1; min-width:0; display:flex; flex-direction:column }
 .dense .point.crowded.resting .caption { stroke-width:4px }
 #depth[aria-busy] { cursor:progress }
 .point .number { fill:#172134; font-size:11px; font-weight:700 }
+/* Screen-space reference stays upright even while the map is rolling. */
+.bearing { position:absolute; left:16px; bottom:3px; background:transparent; color:#deebff; opacity:.69; border:none; border-radius:50%; padding:0; width:42px; height:42px; cursor:pointer }
+.light-canvas .bearing { color:#324462 }
+.bearing:has(~ .limited) { bottom:23px }
+.bearing:hover,.bearing:focus-visible,.bearing:not([data-axis=""]) { opacity:1; background:color-mix(in srgb,var(--canvas) 80%,transparent) }
+.bearing svg { width:42px; height:42px; display:block; stroke:currentColor; fill:none; stroke-width:1.15 }
+.bearing circle { fill:var(--canvas); fill-opacity:.74; stroke-opacity:.44 }
+.bearing g { transform:rotate(var(--heading,0rad)) }
+.bearing g path:first-child { fill:#fcac78; stroke:none }
+.bearing .level { transform:rotate(var(--bank,0rad)) translateY(var(--rise,0px)); stroke-dasharray:8 6 8; opacity:.8 }
+.bearing span { pointer-events:none; position:absolute; top:10px; left:47px; white-space:nowrap; padding:3px 6px; border-radius:6px; background:var(--canvas); font:600 12px/16px system-ui; font-variant-numeric:tabular-nums }
+.bearing[data-axis=""] span { display:none }
+.bearing[data-axis="pitch"] .level { stroke:#fba764; stroke-width:2 }
 .limited { position:absolute; bottom:0; left:18px; color:#e1e6f2; pointer-events:none }
 .minimap { position:absolute; bottom:5px; right:18px; width:122px; height:88px; border-radius:9px; cursor:crosshair;
     background:#172336e8; border:1px solid #e6edff44; padding:5px; box-shadow:0 4px 12px #08163230 }
@@ -221,6 +236,11 @@ button.minimap:hover { background:#142036 }
 .map-actions button { color:var(--copy) }
 .map-actions button:is([aria-pressed=true],[aria-expanded=true],.accent) { color:var(--brand); background:var(--wash) }
 .map-actions [aria-expanded=true] svg { transform:rotate(180deg) }
+.secondary-actions { justify-content:flex-start; margin-bottom:4px }
+.toolshelf [data-action=mapTools] { position:relative }
+.toolshelf:has(.secondary-actions :is(.accent,[aria-pressed=true])) [data-action=mapTools][aria-expanded=false]::after {
+    content:''; position:absolute; width:6px; height:6px; background:var(--brand); right:3px; top:4px; border-radius:50%
+}
 .projection { position:relative; display:grid; place-items:center; width:32px; height:32px; border-radius:7px }
 .projection:hover,.projection:focus-within { background:var(--hover); color:var(--brand) }
 .projection select { position:absolute; inset:0; width:100%; opacity:0; cursor:pointer }
@@ -1034,3 +1054,108 @@ dialog.queue { width:min(680px,94vw) }
 .queue-extra summary { cursor:pointer; font-weight:550 }
 .queue-extra div { padding:7px 0; color:var(--copy); font-size:13px }
 dialog .queue-reject { --solid:#ad3148 }
+
+.reader-grip { display:none }
+/* The full reader and phone layout retain their original reading surface. */
+@media(min-width:761px) {
+    #panes.in-space { position:relative; isolation:isolate }
+    .in-space #divider { display:none }
+    #workspace:not(.wide) .in-space #inspect {
+        position:absolute; top:var(--dock-y,min(8vh,72px));
+        --size:min(var(--dock-width,clamp(365px,36%,520px)),calc(100% - 12px));
+        left:var(--dock-x,calc(100% - var(--size) - 18px)); width:var(--size);
+        height:min(var(--dock-height,min(76%,850px)),calc(100% - 12px)); z-index:2; border-radius:18px; overflow:hidden;
+        --ink:#f1f5fd; --copy:#d1deee; --muted:#9bb2ca; --rule:#2d4056;
+        --brand:#95e2f3; --solid:#265e80; --paper:#101d2c; --side:#172638; --wash:#203b54;
+        --panel:#192c42; --hover:#263e55; --peach:#4c3525; --warm:#ffc991;
+        color:var(--ink); color-scheme:dark; background:linear-gradient(135deg,#13273bf7,#0d1727f7);
+        border:1px solid #8db6d34f; box-shadow:0 20px 54px #0008,inset 0 1px #cef0ff0a;
+    }
+    #workspace:not(.wide) .in-space .reader-grip { display:block; position:absolute; z-index:3; touch-action:none }
+    .reader-grip:is([data-edge=n],[data-edge=s]) { left:14px; right:14px; height:6px }
+    .reader-grip:is([data-edge=w],[data-edge=e]) { top:14px; bottom:14px; width:5px }
+    .reader-grip:is([data-edge=nw],[data-edge=ne],[data-edge=sw],[data-edge=se]) { width:16px; height:16px }
+    .reader-grip[data-edge^=n] { top:0 }
+    .reader-grip[data-edge^=s] { bottom:0 }
+    .reader-grip[data-edge$=w] { left:0 }
+    .reader-grip[data-edge$=e] { right:0 }
+    .reader-grip[data-edge=se]::after { content:''; display:block; width:10px; height:10px; border:solid #95def180;
+        border-width:0 2px 2px 0; border-bottom-right-radius:9px }
+    .reader-grip:hover { background:#95def128 }
+    #workspace:not(.wide) .in-space .inspect-bar {
+        cursor:move; touch-action:none; position:relative; user-select:none;
+        height:62px; padding:11px 13px 0 19px;
+    }
+    #workspace:not(.wide) .in-space .inspect-bar::before {
+        content:''; position:absolute; top:9px; left:calc(50% - 19px); width:38px; height:3px;
+        background:#c9e6ff52; border-radius:2px;
+    }
+    #workspace:not(.wide) .in-space .read-inner { padding:22px 23px 40px }
+    #workspace:not(.wide) .in-space h1 { font-size:clamp(21px,2vw,27px); letter-spacing:-.02em }
+    #workspace:not(.wide) .in-space .seg { gap:13px }
+    #workspace:not(.wide) .in-space .read-scroll { scrollbar-color:#38526c transparent; scrollbar-width:thin }
+}
+/* Immersive surface. Keep controls above the canvases and the reader outside this stack. */
+#universe { position:absolute; inset:0; isolation:isolate; overflow:hidden; color:#e7f4ff;
+    background:radial-gradient(ellipse at 72% 33%,#16273980,transparent 54%),radial-gradient(ellipse at 20% 72%,#211c3955,transparent 48%),#050a14;
+    user-select:none; font:13px var(--sans); touch-action:none }
+#universe canvas,.bearings { position:absolute; inset:0; width:100%; height:100% }
+.flight { cursor:grab; outline:none }
+.flight:active { cursor:grabbing }
+.aiming .flight { cursor:none }
+.bearings { pointer-events:none; transition:opacity .18s ease-out }
+#universe[data-flying] .bearings { opacity:0; visibility:hidden }
+@media(prefers-reduced-motion:reduce){ .bearings { transition:none } }
+.bearings button { position:absolute; top:0; left:0; pointer-events:auto; color:color-mix(in srgb,var(--field) 62%,white);
+    background:#09101cc9; border:none; border-radius:16px; min-height:26px; height:26px; display:block; padding:0 8px;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:12px; font-weight:550; letter-spacing:.025em;
+    box-shadow:0 0 32px color-mix(in srgb,var(--field) 22%,transparent) }
+.bearings button::before { content:'\2727'; margin-right:5px; color:var(--field) }
+.bearings button.off::before { content:'\25c7' }
+.bearings button:hover { background:#1a3044 }
+.bearings button.locked { outline:1px solid #8cefff; background:#123344; color:#dcfcff }
+.aiming .bearings button,.routing .bearings button { pointer-events:none }
+.flight-deck { position:absolute; bottom:22px; left:50%; transform:translateX(-50%); display:flex; align-items:center; padding:5px; gap:3px;
+    max-width:95%; background:#0c1726f5; border:1px solid #789bb345; border-radius:15px; box-shadow:0 6px 26px #0006 }
+.routing .flight-deck { bottom:66px }
+.flight-deck button { color:#e6f0ff; white-space:nowrap; border-radius:10px; background:transparent; border:none; gap:6px;
+    font-size:13px; padding:6px 10px; display:inline-flex; align-items:center; justify-content:center }
+.flight-deck button:hover,.flight-deck [aria-pressed=true] { color:#9cecff; background:#243f55 }
+.flight-deck [data-nav=fly],.flight-deck [data-nav=play] { color:#0d2538; background:#87dfe9 }
+.flight-deck [data-nav=fly]:hover,.flight-deck [data-nav=play]:hover { color:#07243a; background:#bcf6ff }
+.destination { margin:0 9px; white-space:nowrap; max-width:27vw; overflow:hidden; text-overflow:ellipsis; font-size:13px; color:#ddefff }
+.targets { position:absolute; bottom:calc(100% + 7px); left:50%; transform:translateX(-50%); padding:8px;
+    width:min(328px,70vw); background:#0c1726; border:1px solid #789bb345; border-radius:13px }
+.targets input { width:100%; color:#eff8ff; background:#142539; border:1px solid #274359 }
+.targets div { max-height:min(325px,42vh); overflow:auto }
+.targets button { display:block; text-align:left; border-left:2px solid; width:100%; margin-top:4px;
+    overflow:hidden; text-overflow:ellipsis; border-radius:4px }
+#universe [data-nav=north] { position:absolute; bottom:21px; left:18px; display:flex; align-items:center;
+    gap:7px; color:#c1def1; border:1px solid #99bedb38; border-radius:18px; background:#0a1422dc }
+#universe [data-nav=north][hidden] { display:none }
+#universe [data-nav=north] svg { transform:rotate(var(--heading)) }
+@media(min-width:1120px) {
+    #universe [data-nav=north]::after { content:attr(data-angles); font:11px Consolas,monospace; font-variant-numeric:tabular-nums }
+}
+.drive { position:absolute; bottom:34px; right:68px; color:#98b4ca; font:11px Consolas,monospace; letter-spacing:.05em; pointer-events:none }
+.soundtrack { position:absolute; bottom:19px; right:15px; z-index:1 }
+.soundtrack button { display:grid; place-items:center; width:44px; height:44px; border-radius:50%;
+    border:1px solid #99bedb38; color:#c1def1; background:#0a1422dc }
+.soundtrack button:hover,.soundtrack button[aria-pressed=true] { background:#163044; color:#9cecff; border-color:#8eeeff80 }
+.soundtrack :focus-visible { outline:2px solid #a6f5ff; outline-offset:2px }
+.sound-level { position:absolute; right:0; bottom:100%; padding:11px 14px; background:#0a1422f5; border:1px solid #99bedb38;
+    display:grid; grid-template-columns:1fr auto; align-items:center; gap:6px;
+    border-radius:13px; width:min(258px,85vw); color:#cbe5fa; font-size:12px; visibility:hidden }
+.sound-level span { line-height:1.45; font-size:13px }
+.sound-level button { width:34px; height:34px }
+.sound-level button:disabled { display:none }
+.sound-level input { display:block; width:100%; height:22px; grid-column:1/-1; margin:0; accent-color:#8fe4ed; cursor:pointer }
+.soundtrack:hover .sound-level,.soundtrack:has(:focus-visible) .sound-level,.sound-level:focus-within { visibility:visible }
+@media(hover:none) { .soundtrack:focus-within .sound-level { visibility:visible } }
+@media(max-width:650px) { .soundtrack { bottom:76px; right:8px } .routing .soundtrack { bottom:120px } }
+#universe [hidden],#network[hidden] { display:none }
+@media(max-width:840px) {
+    .flight-deck button { padding:5px 7px }
+    .flight-deck button svg,.drive { display:none }
+    .flight-deck :is([data-nav=find],[data-nav=stop],[data-nav=read]) svg { display:block }
+}

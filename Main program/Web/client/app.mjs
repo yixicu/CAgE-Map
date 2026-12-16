@@ -8,7 +8,7 @@ import {esc,icon,btn,field,secondary,kind,colors} from './icons.mjs';
 import {download,exportCanvas} from './export.mjs';
 import {markdown,loadReader} from './render.mjs';
 import {attachLatex} from './latex.mjs';
-import {network} from './graph.mjs';
+import {surfaces} from './surfaces.mjs';
 import {potentialLinks} from './signals.mjs';
 import {relationColor,neighborhoodLimit} from './layout.mjs';
 import {representatives} from './relief.mjs';
@@ -73,16 +73,16 @@ const lineKey=predicate=>`<i class="edge-key" style="--edge:${relationColor(pred
 const isDark=()=>document.documentElement.classList.contains('dark');
 
 const uuid=()=>crypto.randomUUID();
-const map=network($('#network'),{visit,inspect:e=>guard(()=>edgeDialog(e)),choose:groupDialog,connect:linkDialog,
+const map=surfaces($('#network'),{visit,inspect:e=>guard(()=>edgeDialog(e)),choose:groupDialog,connect:linkDialog,
     deselect(){
         if(currentId) return guard(()=>select(null,{show:false,snapshot:graph,keepView:true}));
     },
     focus(id) {
         section='article';
         if (route) prefs.round=prefs.destinationRound=0;
-        if (prefs.pan) prefs.focus=id;
+        if (prefs.pan||prefs.surface==='universe') prefs.focus=id;
         const cached=!graph.local&&names.has(id)&&!route&&workspace.classList.contains('hiddenReader');
-        return guard(()=>select(id,{reset:!prefs.pan,show:false,snapshot:cached?graph:undefined}));
+        return guard(()=>select(id,{reset:!prefs.pan||prefs.surface==='universe',show:false,snapshot:cached?graph:undefined}));
     },
     filter:()=>filterDialog(),create:n=>editor(null,n?.id),
     copy:id=>guard(async()=>{await navigator.clipboard.writeText('[['+id+']]');notify(L('Copied','已复制'));}),
@@ -130,7 +130,7 @@ const lenses=()=>[
     ['strength',L('Link strength','联系强度')],['foundations',L('Shared foundations','共同基础')],['applications',L('Shared applications','共同应用')]
 ];
 function query(id,autoScale=false) {
-    return api('graph',{...options(),ifView:graph?.view??null,id,autoScale,allNodes:prefs.allNodes,relief:prefs.surface==='strata',radius:prefs.radius,round:prefs.round,destinationRound:prefs.destinationRound,lens:prefs.lens});
+    return api('graph',{...options(),ifView:graph?.view??null,id,autoScale,universe:prefs.surface==='universe',allNodes:prefs.surface==='universe'||prefs.allNodes,relief:prefs.surface==='strata',radius:prefs.radius,round:prefs.round,destinationRound:prefs.destinationRound,lens:prefs.lens});
 }
 function install(data) {
     graph=data;
@@ -239,7 +239,7 @@ function paintTabs() {
 function syncSignals() {
     const t=tabs[active];
     signals.sync(t,graph,!route&&t.signals&&graph.nodes.length?currentId:null,
-        {...options(),lens:prefs.lens,radius:prefs.radius});
+        {...options(),lens:prefs.lens,radius:prefs.radius,allNodes:!graph.local});
 }
 function paintMap(reset) {
     const {depth,round,destinationRound,lens}=prefs;
@@ -253,8 +253,9 @@ function paintMap(reset) {
     const filtering=prefs.predicateFilter||prefs.kind||prefs.tag||prefs.origin||prefs.category||prefs.given.length||prefs.met||prefs.mode!=='network'||lens!=='whole'||destinationRound!==round;
     const stacked=prefs.surface==='strata'&&!route;
     const macro=!route&&!!(round||destinationRound);
-    const surfaceLabels={plane:L('Plane','平面'),sphere:L('Sphere','球面'),strata:L('Strata','多层')};
-    const hint=surfaceLabels[prefs.surface]+L(' · Left drag to pan · Right drag to orbit · Both to roll',' · 左拖平移 · 右拖转动 · 双键拖动绕视线旋转');
+    const space=prefs.surface==='universe';
+    const surfaceLabels={plane:L('Plane','平面'),sphere:L('Sphere','球面'),strata:L('Strata','多层'),universe:L('Universe','沉浸宇宙')};
+    const hint=surfaceLabels[prefs.surface]+L(' · Left drag to pan · Right drag to turn or tilt · Both to roll',' · 左拖平移 · 右键横拖转向，竖拖俯仰 · 双键拖动绕视线旋转');
     const scale=macro?'L'+round+(destinationRound===round?'':' → L'+destinationRound):
         stacked&&graph.companion?'L0 + L'+graph.companion.round:L('Nodes','节点');
     const expanded=!!tabs[active].controls;
@@ -265,17 +266,10 @@ function paintMap(reset) {
     $('#controls').innerHTML=`<div class="toolshelf">
         <div class="map-actions">
           ${btn('down',L('Map controls','图谱控制'),'mapTools','aria-controls="mapTools" aria-expanded="'+expanded+'"')}
-          <label class="projection" title="${hint}">${icon({plane:'plane',sphere:'sphere',strata:'layers'}[prefs.surface])}
-            <select id="surface" aria-label="${L('Surface','显示曲面')}" ${route?'disabled':''}>${Object.entries(surfaceLabels).map(([k,v])=>opt(k,v,prefs.surface)).join('')}</select></label>
-          ${btn('filter',L('View & filters','视角与筛选'),'filter',filtering?'class="accent"':'')}
-          ${btn('legend',L('Link legend','连线图例'),'legend',prefs.hidden.length?'class="accent"':'')}
-          ${route?'':btn('signals',L('Potential links','潜在联系'),'signals','aria-controls="signals" aria-pressed="'+!!tabs[active].signals+'"')}
-          <i></i>${btn('pan',L('Free pan','自由拖拽'),'pan','aria-pressed="'+!!prefs.pan+'"')}
-          ${btn('pickArea',L('Select and move','选区移动'),'selectArea','aria-controls="selectionTools" aria-pressed="false"')}
+          <label class="projection" title="${hint}">${icon({plane:'plane',sphere:'sphere',strata:'layers',universe:'universe'}[prefs.surface])}
+            <select id="surface" aria-label="${L('Surface','显示曲面')}" ${route&&!space?'disabled':''}>${Object.entries(surfaceLabels).map(([k,v])=>opt(k,v,prefs.surface)).join('')}</select></label>
           ${currentId?btn('focus',L('Center on selection','以当前节点为中心'),'focus'):''}
           ${btn('fit',L('Fit view','适应画布'),'fit')}
-          ${(!macro||stacked)&&prefs.omit.length?btn('rotate',L("Restore hidden nodes",'恢复隐藏节点'),'unhide'):''}
-          ${graph.local&&graph.nodes.length<neighborhoodLimit&&prefs.radius<12&&!route?btn('expand',L("Load more neighbors",'继续加载周边'),'extendView'):''}
         </div>
         <div id="selectionTools" role="group" aria-label="${L('Select and move','选区移动')}" hidden>
           ${btn('boxSelect',L('Box select (B)','矩形框选 (B)'),'pickTool','data-tool="box" aria-pressed="false"',L('Box','框选'))}
@@ -285,8 +279,17 @@ function paintMap(reset) {
           ${btn('check',L('Done (Esc)','完成 (Esc)'),'endSelection')}
         </div>
         <div id="mapTools" ${expanded?'':'hidden'}>
+          <div class="map-actions secondary-actions">
+          ${btn('filter',L('View & filters','视角与筛选'),'filter',filtering?'class="accent"':'')}
+          ${btn('legend',L('Link legend','连线图例'),'legend',prefs.hidden.length?'class="accent"':'')}
+          ${route?'':btn('signals',L('Potential links','潜在联系'),'signals','aria-controls="signals" aria-pressed="'+!!tabs[active].signals+'"')}
+          ${space?'':'<i></i>'}${space?'':btn('pan',L('Free pan','自由拖拽'),'pan','aria-pressed="'+!!prefs.pan+'"')}
+          ${space?'':btn('pickArea',L('Select and move','选区移动'),'selectArea','aria-controls="selectionTools" aria-pressed="false"')}
+          ${(!macro||stacked)&&prefs.omit.length?btn('rotate',L("Restore hidden nodes",'恢复隐藏节点'),'unhide'):''}
+          ${graph.local&&graph.nodes.length<neighborhoodLimit&&prefs.radius<12&&!route?btn('expand',L("Load more neighbors",'继续加载周边'),'extendView'):''}
+          </div>
           <div class="range-zoom">
-            <label>${icon('graph',16)}<select aria-label="${L("Neighborhood","图谱范围")}" id="depth" ${route?'disabled':''}>${ranges.map(([k,v])=>opt(k,v,large&&prefs.allNodes?'all':depth)).join('')}</select></label>
+            <label>${icon('graph',16)}<select aria-label="${L("Neighborhood","图谱范围")}" id="depth" ${route||space?'disabled':''}>${ranges.map(([k,v])=>opt(k,v,space?(large?'all':0):large&&prefs.allNodes?'all':depth)).join('')}</select></label>
             <div class="zoom">${btn('minus',L("Zoom out",'缩小'),'out')}<button id="zoom" title="${L("Reset zoom","恢复比例")}" data-action="fit">100%</button>${btn('add',L("Zoom in",'放大'),'in')}</div>
           </div>
           <div class="lens">${icon('layers',16)}
@@ -320,7 +323,10 @@ function displayGraph() {
 function paintHeader() {
     const starred=stars.includes(note.id);
     const wide=workspace.classList.contains('wide');
-    inspect.innerHTML=`<div class="inspect-bar">
+    const floating=prefs.surface==='universe';
+    const grips=floating?['n','s','w','e','nw','ne','sw','se'].map(edge=>
+        `<i class="reader-grip" data-edge="${edge}" style="cursor:${edge}-resize" aria-hidden="true"></i>`).join(''):'';
+    inspect.innerHTML=`${grips}<div class="inspect-bar" ${floating?'title="'+L('Drag to move · Double-click to reset size and position','拖动移动 · 双击恢复大小和位置')+'"':''}>
       <div class="seg">${[['article',L("Read",'正文')],['relations',L("Links",'关联')],['explore',L("Explore",'探索')]].map(([id,label])=>
           `<button data-action="section" data-section="${id}" class="${section===id?'on':''}">${label}${id==='relations'?'<small>'+connections.total+'</small>':''}</button>`).join('')}</div>
       <div>${btn(wide?'shrink':'expand',wide?L("Back to map",'返回图谱'):L("Expand reader",'展开阅读'),'wide')}${btn('close',L("Close reader",'收起阅读栏'),'hideReader')}</div></div>
@@ -359,7 +365,7 @@ async function paintReader(anchor) {
         const [near,placement]=await Promise.all([api('suggest',{id,...options(),scale:prefs.depth||4}),graph.analysis?null:api('locate',{id,given:prefs.given,lens:prefs.lens})]);
         if (!el.isConnected) return;
         const groups=(graph.companion||graph).groups.filter(g=>g.members.includes(id));
-        const lists=[[L('Reach','可达程度'),near.rows,'reach',near.tiedOutside],[L('Prediction','结构预测'),graph.suggestions,'probability']];
+        const lists=[[L('Reach','可达程度'),near.rows,'reach',near.tiedOutside],[graph.local?L('Local prediction','局部预测'):L('Prediction','结构预测'),graph.suggestions,'probability']];
         if (graph.analysis) lists.unshift([L('Peers','相近节点'),graph.peers,'affinity']);
         else lists.push([L('Placement','位置候选'),placement.candidates.top,'score',placement.candidates.tiedOutside]);
         el.innerHTML=`${groups.map(g=>`<button class="group-link" data-action="group" data-id="${esc(g.id)}">${icon('layers')}L${g.id.split('/')[1]} · ${g.members.length} ${L("members","个成员")}${icon('right',14)}</button>`).join('')}
@@ -402,7 +408,7 @@ function closeSide() { workspace.classList.remove('drawer'); }
 function rememberTab() {
     const t=tabs[active];
     let view;
-    if ($('#network .board')) view=map.checkpoint();
+    if (map.ready()) view=map.checkpoint();
     t.state={prefs:{...prefs,...(view?{manual:view.manual}:{})},section,camera:route?.camera??view?.camera,
         route:route?.request,scroll:$('.read-scroll')?.scrollTop||0,
         panels:['hiddenReader','wide','reading'].filter(c=>workspace.classList.contains(c))};
@@ -885,7 +891,7 @@ function filterDialog(openRoute=false) {
         ${filterRow(L('Steps','步数'),'depth',Array.from({length:24},(_,i)=>[i+1,i+1]),req?.depth||config.pathDepth)}
         ${btn('route',L('Show path','显示路径'),'findPath','class="accent"',L('Show','显示'))}</div></details>
       <details class="advanced" ${openRoute?'':'open'}><summary>${icon('graph',16)}${L('View','视图')}${icon('down',15)}</summary>
-        ${filterRow(L('Layout','布局'),'mode',[['network',L('Branches','分支')],['field',L('Field','按领域')],['layers',L('Layers','方向分层')]],mode)}
+        ${prefs.surface==='universe'?'':filterRow(L('Layout','布局'),'mode',[['network',L('Branches','分支')],['field',L('Field','按领域')],['layers',L('Layers','方向分层')]],mode)}
         ${filterRow(L('Organization','组织方式'),'lens',lenses(),lens)}
         <div class="choice-row"><span>${L('Scale','尺度')}</span><div>${['round','destinationRound'].map((key,i)=>`<select aria-label="${i?L('To scale','目标层'):L('From scale','出发层')}" name="${key}">${graph.rounds.map(k=>opt(k,'L'+k,i?destinationRound:prefs.round)).join('')}</select>`).join(icon('arrow',15))}</div></div>
       </details>
@@ -903,7 +909,7 @@ function filterDialog(openRoute=false) {
 async function apply(clear) {
     const a=clear?{}:form(),before={...prefs};
     Object.assign(prefs,{hidden:[],manual:clear?undefined:prefs.manual,omit:clear?[]:prefs.omit,
-        category:a.category||'',kind:a.kind||'',tag:a.tag||'',origin:a.origin||'',met:!!a.met,mode:a.mode||config.mode,
+        category:a.category||'',kind:a.kind||'',tag:a.tag||'',origin:a.origin||'',met:!!a.met,mode:a.mode||(prefs.surface==='universe'?before.mode:config.mode),
         predicateFilter:a.predicate?[a.predicate]:undefined,given:clear?[]:parseTerms(),round:Number(a.round||0),
         destinationRound:Number(a.destinationRound||0),lens:a.lens||'whole'});
     try {
@@ -937,7 +943,7 @@ async function tracePath(request) {
     }
     if (dialog.open) dismiss();
     for (const n of result.nodes) knownTitles.set(n.id,n.title);
-    const camera=route?.camera||($('#network .board')?map.checkpoint().camera:null);
+    const camera=route?.camera||(map.ready()?map.checkpoint().camera:null);
     route={...result,request,camera,ids:[request.id,...result.path.map(h=>h.to)],edgeIds:result.path.flatMap(h=>h.fact.supports.map(e=>e.id))};
     workspace.classList.remove('wide','reading');
     if (note) paintHeaderMode();
@@ -1066,7 +1072,7 @@ function favorites() {
         <small>L${v.prefs.round} → L${v.prefs.destinationRound}</small></button>
         ${btn('close',L("Remove saved view",'移除收藏视角'),'forgetView','data-index="'+i+'"')}</div>`);
     modal(L("Favorites",'我的收藏'),`<div class="results">${views.concat(rows,queries).join('')||no(L("Save nodes, searches or graph views",'可收藏节点、搜索或观察视角'))}</div>
-        ${$('#network .board')&&!route?`<div class="foot">${btn('layers',L("Save current view",'收藏当前视角'),'saveView','',L("Save current view",'收藏当前视角'))}</div>`:''}`);
+        ${map.ready()&&!route?`<div class="foot">${btn('layers',L("Save current view",'收藏当前视角'),'saveView','',L("Save current view",'收藏当前视角'))}</div>`:''}`);
 }
 function saveView() {
     const label=prompt(L('View name','视角名称'),(note?.title||L('Map','图谱'))+' · L'+graph.round)?.trim();

@@ -6,6 +6,7 @@ import { createHash,randomUUID } from 'node:crypto';
 import { context } from '../Trilium/packages/trilium-core/src/services/knowledge/conditions.ts';
 import { findPath, projectRelations } from '../Trilium/packages/trilium-core/src/services/knowledge/relations.ts';
 import { contactWeight } from '../Trilium/packages/trilium-core/src/services/knowledge/affinity.ts';
+import {positionSpace} from './spatial.mjs';
 import { observeContacts } from '../Trilium/packages/trilium-core/src/services/knowledge/organization.ts';
 import { prove } from '../Trilium/packages/trilium-core/src/services/knowledge/inference.ts';
 import { validate } from './catalog.mjs';
@@ -165,8 +166,9 @@ function view(args) {
 }
 // Ordinary browsing should not materialize the whole library. Above the
 // interactive budget, disclose the local sampling frame in both clients.
+const windowLimit=1200;
 function windowFor(id,web,radius,range) {
-    const cap=1200;
+    const cap=windowLimit;
     const total=one("SELECT count(*) total FROM ("+currentNodes+") WHERE status='verified'").total;
     if (total<=cap||range==='all') return {total,local:false,visible:scope()};
     const seed=one("SELECT id,noteId FROM ("+currentNodes+") WHERE status='verified' AND id=?",[id??''])
@@ -204,7 +206,7 @@ function structure(lens,facts) {
     const key=createHash('sha256').update(JSON.stringify([lens,facts])).digest('hex');
     if (cached?.key!==key) {
         const model=observeContacts(facts,lens);
-        cached={key,model};
+        cached={key,model,facts};
     }
     return cached;
 }
@@ -241,35 +243,54 @@ function predictions(model,round,id,destinationRound,limit){
 }
 // Only the human drawing can reuse a frame. Never share agent results,
 // condition sets, local neighbourhoods or records from different revisions.
+const needsAll=args=>args.allNodes===true||args.universe===true||args.relief||
+    args.round>0||args.destinationRound>0||(args.lens??'whole')!=='whole'||args.autoScale;
+
+// One authorized drawing. A space projection adds only coordinates to the
+// cache. Each representation needs its own token (an unchanged reply has no xyz).
 function drawing(args){
-    const {id,ifView,...request}=args;
+    const {id,ifView,universe,allNodes,...request}=args;
     const key=JSON.stringify([revision(),request]);
     const prior=cached?.drawing;
-    if(prior?.key===key&&(!prior.data.local||prior.id===id)){
-        const data=prior.data;
-        if(prior.id!==id){
-            const {round,destinationRound,edges,groups}=data;
-            const connected=round||destinationRound?groups.some(g=>g.members.includes(id)):
-                id!=null&&edges.some(e=>!e.inherited&&e.verdict==='met'&&e.subject!==e.object&&(e.subject===id||e.object===id));
-            const limit=args.limit??6;
-            const suggestions=connected?predictions(cached.model,round,id,destinationRound,limit):[];
-            if(data.analysis)data.peers=cached.model.peers(id,limit);
-            data.suggestions=suggestions;
-            prior.id=id;
-        }
-        if(ifView===prior.token)return {unchanged:prior.token,suggestions:data.suggestions,peers:data.peers};
-        return ifView===undefined?data:{...data,view:prior.token};
+    const full=needsAll(args);
+    let entry=prior;
+    if(prior?.key!==key||(prior.data.local?full||prior.id!==id:!full&&prior.data.total>windowLimit)){
+        const data=graph(args,true);
+        const retain=data.nodes.length<=12000&&data.edges.length<=40000&&key.length<=8192;
+        entry={key,id,data,retain};
+        if(retain)cached.drawing=entry;
+    }else if(prior.id!==id){
+        const {data}=prior;
+        const {round,destinationRound,edges,groups}=data;
+        const connected=round||destinationRound?groups.some(g=>g.members.includes(id)):
+            id!=null&&edges.some(e=>!e.inherited&&e.verdict==='met'&&e.subject!==e.object&&(e.subject===id||e.object===id));
+        const limit=args.limit??6;
+        const suggestions=connected?predictions(cached.model,round,id,destinationRound,limit):[];
+        if(data.analysis)data.peers=cached.model.peers(id,limit);
+        data.suggestions=suggestions;
+        prior.id=id;
     }
-    const data=graph(args,true);
-    if(data.nodes.length>12000||data.edges.length>40000||key.length>8192)return data;
-    const token=randomUUID();
-    cached.drawing={key,id,data,token};
-    return ifView===undefined?data:{...data,view:token};
+    const {data}=entry,space=universe===true;
+    const token=entry.retain&&ifView!==undefined?(entry[space?'spaceToken':'token']??=randomUUID()):undefined;
+    if(token&&token===ifView)return {unchanged:token,suggestions:data.suggestions,peers:data.peers};
+    if(!space)return token?{...data,view:token}:data;
+    // Never annotate the shared preview, including when the focus changes.
+    if(!entry.xyz){
+        const nodes=data.nodes.map(({id,facets})=>({id,facets}));
+        const groups=data.groups.map(({id,members,near})=>({id,members,near}));
+        positionSpace(nodes,cached.facts,groups,data.flows,cached.model.visitPairs,data.directions);
+        entry.xyz={nodes:nodes.map(n=>n.xyz),groups:groups.map(g=>g.xyz)};
+    }
+    const place=k=>data[k].map((item,i)=>({...item,xyz:entry.xyz[k][i]}));
+    return {...data,nodes:place('nodes'),groups:place('groups'),...(token?{view:token}:{})};
 }
 function graph(args,web=false,discover=false) {
     const {given=[],predicateFilter,lens='whole',id,limit=6,radius=3,relief=false}=args;
     count(limit);
-    const range=web&&!discover?(args.allNodes===true?'all':'near'):'analysis';
+    // A local L0 work view is useful, but it must not define an entire library's partition.
+    // The explicit global scope is propagated to the hypotheses panel as well.
+    const full=web&&(discover?args.allNodes===true:needsAll(args));
+    const range=full?'all':web?'near':'analysis';
     const {total,local,visible}=windowFor(id,web,count(radius,1,12),range);
     const data=store.readKnowledgeMap(visible);
     const evaluate=context(given);
@@ -329,6 +350,8 @@ function graph(args,web=false,discover=false) {
     const outline=plain?{groups:[],flows:[]}:model.preview(round,destinationRound);
     // Preview order is deterministic for an exact, authorized structural snapshot.
     // Keep just the last same-scale projection, outside the inference model.
+    // Across scales the two ends belong to different partitions. Keep the directed
+    // evidence but do not fit a within-partition ordering to this rectangular table.
     let directions;
     if(web&&round&&round===destinationRound){
         if(snapshot.directionRound!==round){

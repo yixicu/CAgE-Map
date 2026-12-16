@@ -66,7 +66,7 @@ export function contextMenu({visit,inspect,choose,connect,hide,create,copy,trace
         const buttons=[...box.querySelectorAll('button')];
         buttons.forEach((button,i)=>{
             button.onclick=()=>{close();items[i].run();};
-            if (items[i].key==='link') {
+            if (dragLink&&items[i].key==='link') {
                 button.title=L('Click or drag to another node','点击或拖动到另一个节点');
                 button.onpointerdown=e=>{
                     if (e.button!==0) return;

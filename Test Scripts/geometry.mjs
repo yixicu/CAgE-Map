@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {onSphere,globeDrag,turn,rotate,compose,neutral,inverse,face,geodesic,tween,project,unproject,shapeOf,
-    cameraBasis,discCamera,discLens,discProject,discGround,discThickness,viewVector,groundDelta,planeHeight,rollAngle,planeTransform}
+    cameraBasis,globeAngles,globePose,globeCenter,discCamera,discLens,discProject,discGround,discThickness,viewVector,groundDelta,planeHeight,rollAngle,planeTransform}
     from '../Main program/Web/client/space.mjs';
 
 const close=(a,b)=>assert(Math.abs(a-b)<1e-8,`${a} vs ${b}`);
@@ -52,6 +52,33 @@ const elevations=Array.from({length:100},(_,i)=>planeHeight('n'+i));
 assert(elevations.every(x=>x>=0&&x<=1)&&new Set(elevations).size>80);
 close(planeHeight('n34'),elevations[34]);
 
+// Alternating yaw / tilt must never roll the map, even across the seam.
+for(const pitch of [-Math.PI/2,-1.25,.12,1.3,Math.PI/2])for(const yaw of [-3.2,-1.1,.9,3.24]){
+    const q=globePose(yaw,pitch,.26);
+    const m=cameraBasis('sphere',{q});
+    const pose=globeAngles(m);
+    same(cameraBasis('sphere',{q:globePose(pose.yaw,pose.pitch,pose.roll)}),m);
+    same(rotate(globeCenter(m.slice(6),.26),m.slice(6)),[0,0,1]);
+}
+// Deliberately mix the source coordinates. Test actual angular distances,
+// including across the longitude seam and when one region is very small.
+for(const sizes of [[300,300,300,300],[800,244,73,52,31,2]]){
+    const members=sizes.flatMap((n,region)=>Array.from({length:n},(_,i)=>({u:Math.cos(i),v:Math.sin(i),region})));
+    onSphere(members);
+    let foreign=0;
+    for(const n of members){
+        close(dot(n.unit,n.unit),1);
+        let best=-2,zone;
+        for(const p of members){
+            if(p===n)continue;
+            const d=dot(n.unit,p.unit);
+            if(d>best){best=d;zone=p.region;}
+        }
+        if(zone!==n.region)foreign++;
+    }
+    console.log('Globe nearest outside field',foreign,'/',members.length);
+    assert(foreign<members.length*.035);
+}
 const fixed=Array.from({length:519},(_,i)=>({u:i,v:i%9}));
 const arriving=Array.from({length:1860},(_,i)=>({u:i%12,v:i}));
 onSphere(fixed);

@@ -2,7 +2,7 @@ import {paintPalette} from './artwork.mjs';
 const key='cage-preferences-1';
 export const defaults={
     language:'en',theme:'light',accent:'violet',canvasTheme:'dark',labelFace:'humanist',readerFace:'serif',readerSize:16,editorSize:14,
-    surface:'plane',altitude:100,elevation:100,shapes:{},mode:'network',depth:0,axis:'horizontal',spacing:100,repulsion:100,attraction:100,edgeOpacity:27,arrows:100,nodeSize:100,
+    surface:'plane',altitude:100,elevation:100,starfield:false,renderer:'auto',galaxy:100,musicAuto:true,musicVolume:45,shapes:{},mode:'network',depth:0,axis:'horizontal',spacing:100,repulsion:100,attraction:100,edgeOpacity:27,arrows:100,nodeSize:100,
     labelSize:13,importance:true,regions:true,grid:true,minimap:true,preview:true,hover:true,latexHints:true,latexBrackets:true,
     lineHeight:175,pathDepth:8,direction:'both'
 };

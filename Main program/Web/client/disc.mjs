@@ -7,12 +7,14 @@ function ease(x){
     return t*t*(3-2*t);
 }
 
-// Use a world-space neighbourhood: two stars that align on screen can still
-// be on opposite sides of the disk. A direct contact keeps priority there.
-export function observe(nodes,cam,w,h,size,selected,reserve){
+// Ease the transition across a factor of three in local spacing. A single
+// large wheel notch used to cross the entire close-up range on dense maps.
+export function skyBlend(z,density){
+    return ease(Math.log(Math.min(.40,density)*z/.48)/Math.log(4));
+}
+// Screen overlap alone does not make two points neighbours.
+export function observe(nodes,cam,w,h,size,selected,reserve,blend){
     const z=cam.z;
-    const blend=ease((z-1.5)/1.25)*ease((size-.62)/.3);
-    if(!blend)return;
     const visible=n=>Math.abs(n.x*z+cam.x-w/2)<w*.5&&Math.abs(n.y*z+cam.y-h/2)<h*.5;
     let focus=selected;
     if(!focus||!visible(focus)){
@@ -32,9 +34,11 @@ export function observe(nodes,cam,w,h,size,selected,reserve){
         const weight=direct?1:1/(1+d2*(same?2:8));
         n.prominence=weight;
         n.rank=weight+(n===focus?4:direct?2:0)-.0001*Math.min(d2,1000);
-        const depth=direct?1:Math.sqrt(n.perspective);
-        n.magnitude=1+blend*(Math.max(.105,Math.min(1.22,(.125+.875*weight)*depth))-1);
-        n.remote=blend>.48&&weight<.42;
+        // A direct link earns a label, not a full-sized planet at any distance.
+        const depth=Math.sqrt(n.perspective);
+        const radius=n===focus ? .81 : direct ? .33+.25/(1+d2) : .096+.37*weight;
+        n.magnitude=1+blend*(Math.max(.08,Math.min(n===focus ? .84 : .62,radius*depth))-1);
+        n.remote=blend>.53&&weight<.42;
         if(visible(n)&&weight>.4)near.push(n);
     }
     near.sort((a,b)=>b.rank-a.rank);
@@ -43,7 +47,7 @@ export function observe(nodes,cam,w,h,size,selected,reserve){
     // Place the most important labels first. Draw away from the landing
     // point of the height guide and keep this decision during rotation.
     for(const n of guides){
-        const r=n.baseSize*(n.chosen?1:size*n.magnitude);
+        const r=n.baseSize*(n.chosen||n.onPath?1:size*n.magnitude);
         reserve(n.x*z,n.y*z,2*r,true,r);
     }
     const captions=new Map();
@@ -106,11 +110,11 @@ export function panorama(nodes,cam,w,h,basis,view,prefix,light,regions,reserve,l
         parts.push(`<ellipse cx="${x}" cy="${y}" rx="${rx}" ry="${ry}" transform="rotate(${orbit} ${x} ${y})" fill="url(#${glows.get(color)})" opacity="${k}"/>`);
     }
     if(regions){
-        mist(X,Y,w*1.1,Math.max(135,h*(.28+.46*tilt)),focus.color,.39);
-        mist(X,Y,w*.87,Math.max(56,h*(.08+.32*tilt)),focus.color,.21);
+        mist(X,Y,w*1.1,Math.max(135,h*(.28+.46*tilt)),focus.color,.24);
+        mist(X,Y,w*.87,Math.max(56,h*(.08+.32*tilt)),focus.color,.16);
         for(const n of guides){
-            const r=n===focus?108:49;
-            mist(round(n.x*z+cam.x),round(n.y*z+cam.y),r,r,n.color,n===focus ? .93:.53);
+            const r=n===focus?92:31;
+            mist(round(n.x*z+cam.x),round(n.y*z+cam.y),r,r,n.color,n===focus ? .78:.36);
         }
     }
     const yaw=Math.cos(cam.yaw),sin=Math.sin(cam.yaw);
@@ -122,7 +126,7 @@ export function panorama(nodes,cam,w,h,basis,view,prefix,light,regions,reserve,l
         // The uncompressed central view is the only source of hit targets.
         if(outside<0&&!n.remote)continue;
         let group=fields.get(name);
-        if(!group)fields.set(name,group={name,color:n.color,x:0,y:0,count:0,stars:['','','']});
+        if(!group)fields.set(name,group={name,color:n.color,x:0,y:0,count:0,stars:['','','','']});
         let x=u,y=v;
         if(outside>=0){
             const dx=n.gx-focus.gx,dy=n.gy-focus.gy;
@@ -134,7 +138,7 @@ export function panorama(nodes,cam,w,h,basis,view,prefix,light,regions,reserve,l
             const U=(dx*yaw-dy*sin)*r*w*.48;
             const V=((dx*sin+dy*yaw)*(.34+.66*tilt)-slope*n.height*2)*r*h*.45;
             x=X+c*U-s*V;y=Y+s*U+c*V;
-            const tier=outside<60?0:i%11===0?2:i%3===0?1:0;
+            const tier=outside<35?0:outside<85?1:i%11===0?3:i%3===0?2:1;
             group.stars[tier]+='M'+round(x)+' '+round(y)+'h.01';
         }
         group.x+=x;group.y+=y;group.count++;
@@ -144,10 +148,10 @@ export function panorama(nodes,cam,w,h,basis,view,prefix,light,regions,reserve,l
     for(const g of groups){
         const x=round(g.x/g.count),y=round(g.y/g.count);
         const width=Math.min(210,55+Math.sqrt(g.count)*6);
-        if(regions&&g.count>1&&glows.size<36)mist(x,y,width,width*(.31+.46*tilt),g.color,.44);
-        if(g.stars[2])parts.push(`<path d="${g.stars[2]}" fill="none" stroke="${g.color}" stroke-linecap="round" stroke-width="6" opacity=".13"/>`);
+        if(regions&&g.count>1&&glows.size<36)mist(x,y,width,width*(.31+.46*tilt),g.color,.31*Math.min(1,g.count/15));
+        if(g.stars[3])parts.push(`<path d="${g.stars[3]}" fill="none" stroke="${g.color}" stroke-linecap="round" stroke-width="6" opacity=".095"/>`);
         for(const [i,path] of g.stars.entries())if(path)
-            parts.push(`<path d="${path}" fill="none" stroke="${g.color}" stroke-linecap="round" stroke-width="${1+i*.85}" opacity="${.48+.2*i}"/>`);
+            parts.push(`<path d="${path}" fill="none" stroke="${g.color}" stroke-linecap="round" stroke-width="${.88+Math.max(0,i-1)*.66}" opacity="${.16+.21*i}"/>`);
         if(g.count<2||g.name===home||named>=7)continue;
         const name=Array.from(g.name).slice(0,22).join('');
         const len=14+Array.from(name).length*10;

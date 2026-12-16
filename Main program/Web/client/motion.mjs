@@ -27,6 +27,16 @@ export function motionLayer(root,model,width,height,plane){
         return fill;
     }
     const labels=nodes.filter(n=>n.upper||n.onPath||n.chosen||!n.crowded);
+    // Points arriving from the rear have no SVG wash. Reuse the measured
+    // front hemisphere until the precise neighbourhood is rebuilt on release.
+    let defaultWash={r:45,alpha:.26};
+    if(nodes[0]?.view&&config.regions){
+        let count=0,r=0,alpha=0;
+        for(const n of nodes)if(n.wash){
+            r+=n.wash.r;alpha+=n.wash.alpha;count++;
+        }
+        if(count)defaultWash={r:r/count,alpha:alpha/count};
+    }
     const paper=relief&&getComputedStyle(root).getPropertyValue('--canvas').trim();
     const shadow=glow('#070e23');
     // Every point of a dragged field gets the same affine transform. Render
@@ -116,16 +126,17 @@ export function motionLayer(root,model,width,height,plane){
             root.insertBefore(layer,plane?board:board.nextSibling);
             board.classList.add('navigating');
             if(pose)cache=cacheFields(cam.z,size);
-            if(!plane||sky){
-                // Keep guide changes out of the full map's SVG layout tree.
-                grid=document.createElementNS(board.namespaceURI,'svg');
-                grid.setAttribute('class',sky?'motion-grid':'motion-grid guides');
-                grid.setAttribute('aria-hidden','true');
-                if(stems)grid.style.setProperty('--deck-label',12/cam.z+'px');
-                layer.before(grid);
-            }
         }
-        if(grid)grid.innerHTML=backdrop||`<g transform="translate(${cam.x} ${cam.y}) scale(${cam.z})">${guides}</g>`;
+        // A continuous wheel gesture can enter and leave the close-up without
+        // replacing its preview canvas or waiting for the final SVG redraw.
+        if(!grid&&(!plane||sky)){
+            grid=document.createElementNS(board.namespaceURI,'svg');
+            grid.setAttribute('class',sky?'motion-grid':'motion-grid guides');
+            grid.setAttribute('aria-hidden','true');
+            if(stems)grid.style.setProperty('--deck-label',12/cam.z+'px');
+            layer.before(grid);
+        }
+        if(grid)grid.innerHTML=backdrop||(guides?`<g transform="translate(${cam.x} ${cam.y}) scale(${cam.z})">${guides}</g>`:'');
         if(stems&&!plate&&nodes.length>500)plate=cacheDeck(cam,size);
         if(plate)return render(screen,plate.active,plate.flows,labels,cam,size);
         if(!cache)return render(screen,nodes,edges,labels,cam,size,pose);
@@ -151,9 +162,9 @@ export function motionLayer(root,model,width,height,plane){
             n.back=n.view?.[2]<0;
             if(linksOnly)continue;
             n.screenSize=size(n);
-            const r=(n.wash?.r??45)*z;
+            const wash=n.wash??defaultWash,r=wash.r*z;
             if(sky?.blend===1||plate||n.back||n.upper||!config.regions||px+r<left||px-r>right||py+r<top||py-r>bottom)continue;
-            mist.globalAlpha=(1-(sky?.blend??0))*(n.wash?.alpha??.26)*(config.canvasTheme==='light' ? .12 : .19);
+            mist.globalAlpha=(1-(sky?.blend??0))*wash.alpha*(config.canvasTheme==='light' ? .12 : .19);
             mist.setTransform(r/step,0,0,r/step,(px-left)/step,(py-top)/step);
             mist.fillStyle=glow(n.color);
             mist.fillRect(-1,-1,2,2);
@@ -228,13 +239,16 @@ export function motionLayer(root,model,width,height,plane){
             if(n.back!==rear||plate&&!n.upper)continue;
             const x=n.px,y=n.py,r=n.screenSize;
             if(x+r<left||x-r>right||y+r<top||y-r>bottom)continue;
-            if(rear&&r<4&&!n.chosen&&!n.onPath){
-                ctx.globalAlpha=.12;ctx.fillStyle=n.color;
+            // At globe overview a full path and border can cost more than
+            // transforming the point. Keep the exact silhouette at rest.
+            if(n.view&&r<(rear?4:1.8)&&!n.chosen&&!n.onPath){
+                ctx.globalAlpha=rear ? .12 : n.dim ? .52 : 1;
+                ctx.fillStyle=n.color;
                 ctx.fillRect(x-r,y-r,r*2,r*2);
                 continue;
             }
             const k=r/n.baseSize;
-            if(plane&&(!sky||sky.guides.includes(n))&&axes&&k>=.68&&Math.abs(n.height)*z>=2*k){
+            if(plane&&(!sky||sky.guides.includes(n))&&axes&&k>=(sky ? .3 : .68)&&Math.abs(n.height)*z>=2*k){
                 ctx.save();
                 ctx.translate(x+n.dropX*z,y+n.dropY*z);
                 ctx.scale(1.42*r,1.08*r);ctx.fillStyle=shadow;ctx.globalAlpha=.52;
@@ -263,6 +277,7 @@ export function motionLayer(root,model,width,height,plane){
         ctx.strokeStyle=config.canvasTheme==='light'?'#fff':'#202b42';
         ctx.fillStyle=config.canvasTheme==='light'?'#202b42':'#fff';
         for(const n of sky?sky.guides:labels){
+            if(!sky&&model.channels&&!n.chosen&&!n.onPath)continue;
             if(n.back||sky&&!sky.captions.has(n)||n.py<top-36||n.py>bottom||n.px+n.labelWidth<left||n.px-n.labelWidth>right)continue;
             ctx.font='600 '+n.font+'px system-ui';
             const above=sky?sky.captions.get(n)<0:n.labelAbove;

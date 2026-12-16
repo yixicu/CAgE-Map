@@ -31,10 +31,38 @@ export function outline(shape,r) {
         (size*x).toFixed(2)+','+(size*(y-mid)).toFixed(2)).join('L')}Z`;
 }
 
-// Match equal-area sphere samples to the existing layout by successive spatial medians.
-// Only used on initial placement. Members retain their anchors when the focus moves.
+// Give a whole field a connected patch before placing its members. The
+// fraction of space left along a cut scales with boundary length, not area.
+function patches(items){
+    const groups=new Map();
+    for(const n of items){
+        let g=groups.get(n.region);
+        if(!g)groups.set(n.region,g={nodes:[],u:0,v:0});
+        g.nodes.push(n);g.u+=n.u;g.v+=n.v;
+    }
+    if(groups.size<2)return {nodes:items,count:items.length,gap:0};
+    for(const g of groups.values()){
+        g.count=g.nodes.length;g.gap=0;g.u/=g.count;g.v/=g.count;
+    }
+    function split(list){
+        if(list.length===1)return list[0];
+        const count=list.reduce((sum,g)=>sum+g.count,0);
+        const span=k=>list.reduce((m,g)=>Math.max(m,g[k]),-Infinity)-list.reduce((m,g)=>Math.min(m,g[k]),Infinity);
+        const axis=span('u')>span('v')?'u':'v';
+        list.sort((a,b)=>a[axis]-b[axis]);
+        let cut=1,left=list[0].count;
+        while(cut<list.length-1&&left+list[cut].count/2<count/2)left+=list[cut++].count;
+        const a=split(list.slice(0,cut)),b=split(list.slice(cut));
+        const seam=Math.ceil(1.7*Math.sqrt(Math.min(left,count-left)));
+        return {a,b,count,seam,gap:a.gap+b.gap+seam};
+    }
+    return split([...groups.values()]);
+}
 export function onSphere(items,occupied=[]) {
-    const count=items.length+occupied.length;
+    if(!items.length)return;
+    const tree=patches(items);
+    const extra=Math.min(tree.gap,Math.ceil(items.length*.46));
+    const count=items.length+occupied.length+extra;
     let slots=Array.from({length:count},(_,i)=>{
         const y=1-2*(i+.5)/count,r=Math.sqrt(1-y*y),a=i*Math.PI*(3-Math.sqrt(5));
         return [r*Math.sin(a),y,r*Math.cos(a)];
@@ -64,7 +92,25 @@ export function onSphere(items,occupied=[]) {
         assign(nodes.slice(0,m),points.slice(0,m));
         assign(nodes.slice(m),points.slice(m));
     }
-    if (items.length) assign(items.slice(),slots);
+    function fill(branch,points){
+        if(branch.nodes)return assign(branch.nodes.slice(),points);
+        const {a,b,gap,seam}=branch;
+        // Cut across the longest dimension, leaving a strip of empty
+        // Fibonacci sites between patches. No pairwise distance matrix.
+        let axis=0,widest=-1;
+        for(let i=0;i<3;i++){
+            let lo=1,hi=-1;
+            for(const p of points){lo=Math.min(lo,p[i]);hi=Math.max(hi,p[i]);}
+            if(hi-lo>widest){axis=i;widest=hi-lo;}
+        }
+        points.sort((p,q)=>p[axis]-q[axis]);
+        const spare=points.length-branch.count;
+        const used=a.count+Math.round(spare*a.gap/gap);
+        const next=a.count+Math.round(spare*(a.gap+seam)/gap);
+        fill(a,points.slice(0,used));
+        fill(b,points.slice(next));
+    }
+    fill(tree,slots);
 }
 export const neutral=[1,0,0,0];
 const norm=v=>{const s=Math.hypot(...v)||1; return v.map(x=>x/s);};
@@ -75,6 +121,21 @@ export const rotate=(q,[x,y,z])=>product(product(q,[0,x,y,z]),inverse(q)).slice(
 export function turn(dx,dy) {
     const a=Math.hypot(dx,dy);
     return a?[Math.cos(a/2),-dy*Math.sin(a/2)/a,dx*Math.sin(a/2)/a,0]:neutral;
+}
+// Y is the globe's polar axis. Keeping the three controls separate avoids
+// accumulating an unintended roll when the user alternates two strokes.
+export function globePose(yaw,pitch,roll){
+    const y=yaw/2,p=pitch/2,r=roll/2;
+    return product([Math.cos(r),0,0,Math.sin(r)],product(
+        [Math.cos(p),Math.sin(p),0,0],[Math.cos(y),0,Math.sin(y),0]));
+}
+export function globeAngles(m){
+    const pitch=Math.atan2(m[7],Math.hypot(m[6],m[8]));
+    if(Math.abs(Math.cos(pitch))<1e-7)return {yaw:0,pitch,roll:Math.atan2(m[3],m[0])};
+    return {yaw:Math.atan2(-m[6],m[8]),pitch,roll:Math.atan2(-m[1],m[4])};
+}
+export function globeCenter([x,y,z],roll=0){
+    return globePose(Math.atan2(-x,z),Math.atan2(y,Math.hypot(x,z)),roll);
 }
 export function face(q,unit) {
     const [x,y,z]=rotate(q,unit);

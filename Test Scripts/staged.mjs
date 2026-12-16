@@ -52,6 +52,17 @@ try {
         assert.equal((await fetch(origin+'/app.mjs',{headers:{'if-none-match':etag}})).status,304);
         assert.equal((await fetch(origin+'/app.mjs',{headers:{'if-none-match':'"old"'}})).status,200);
         assert.equal(session.headers.get('cache-control'),'no-store');
+        if(!version.startsWith('0.4.')){
+            assert(client.includes('universe.mjs')&&!client.includes('A Shore of Distant Suns'));
+            const sky=await fetch(origin+'/milkyway.webp');
+            assert(sky.ok&&sky.headers.get('content-type').startsWith('image/webp'));
+            assert((await sky.arrayBuffer()).byteLength>100000);
+            const universe=await (await fetch(origin+'/universe.mjs')).text();
+            assert(universe.includes('score.mjs')&&!universe.includes('Frost on the Observatory'));
+            const music=await (await fetch(origin+'/score.mjs')).text();
+            for(const title of ['A Shore of Distant Suns','Frost on the Observatory','Letters from the Turning Earth','When the Sky Turns Jade'])assert(music.includes(title));
+            console.log('Installed Universe, offline sky and four separately loaded scores checked');
+        }
     }else if(!/^0\.4\.[0-3]$/.test(version)){
         const latex=await fetch(origin+'/latex.mjs');
         assert(latex.ok && (await latex.text()).includes('export function attachLatex('),'LaTeX module unavailable');

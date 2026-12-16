@@ -1,8 +1,8 @@
-param([switch]$LocalUpgrade,[ValidatePattern('^\d+\.\d+\.\d+$')][string]$FromVersion)
+param([switch]$LocalUpgrade,[switch]$KeepTestFiles,[ValidatePattern('^\d+\.\d+\.\d+$')][string]$FromVersion)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 . "$PSScriptRoot\..\Main program\Packaging\Compile.ps1"
-$env:HOME=$env:USERPROFILE=$env:APPDATA=$env:LOCALAPPDATA=$work
+$env:USERPROFILE=$env:APPDATA=$env:LOCALAPPDATA=$work
 $env:PATH="$(Split-Path -Parent $node);$env:PATH"
 $target=Join-Path $PSScriptRoot ('package-'+[guid]::NewGuid().ToString('N'))
 $image=if($LocalUpgrade){Join-Path $work 'test-setup.png'}else{Join-Path $PSScriptRoot 'web-check\setup.png'}
@@ -41,6 +41,7 @@ if(!($before -like 'Libraries\personal\document.db *') -or !($before -like 'Map 
 if(Compare-Object $before @(Get-TestProfileHashes)){throw 'Upgrade or rollback changed a map or user setting'}
 Write-Host "Verified $($before.Count) unchanged user files across upgrade and rollback"
 & $node "$PSScriptRoot\staged.mjs" $target --verify-storage
+if($KeepTestFiles){Write-Host "Isolated upgrade copy retained at $target";return}
 & "$work\InstallerTest.exe" $exe $target remove $node
 if((Resolve-Path -LiteralPath $target).Path -eq $target -and (Split-Path -Parent $target) -eq $PSScriptRoot -and (Split-Path -Leaf $target) -match '^package-[0-9a-f]{32}$' -and !(Get-Item -LiteralPath $target).LinkType){
     Remove-Item -LiteralPath $target -Recurse -Force

@@ -124,6 +124,10 @@ export function validate(name,args,web=false) {
     if (name==='create' && ('anchor' in args||'basis' in args||'relation' in args)) required.push('anchor','relation','basis');
     for (const key of required) if (!Object.hasOwn(args,key)) bad('Missing '+key,key,expected(spec.properties[key]));
     for (const [key,x] of Object.entries(args)) {
+        if(web&&name==='hypotheses'&&key==='allNodes'){
+            verify(x,{type:'boolean'},key);
+            continue;
+        }
         if (!Object.hasOwn(spec.properties,key)) bad('Unexpected parameter',key,Object.keys(spec.properties).join(', '));
         const f=web&&name==='read'&&key==='limit'?int(1,4000000):spec.properties[key];
         verify(x,f,key);

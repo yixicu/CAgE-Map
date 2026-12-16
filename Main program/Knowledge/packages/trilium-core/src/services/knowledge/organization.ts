@@ -75,7 +75,7 @@ export function observeContacts(links:readonly Fact[], lens:Lens|Method) {
         search??=discovery(frame,links);
         return search(query,known);
     }
-    return {rounds:model.rounds,predict:model.predict,preview,hypotheses,peers:affinity?.peers,summary:affinity?.summary};
+    return {rounds:model.rounds,predict:model.predict,preview,hypotheses,visitPairs:affinity?.visitPairs,peers:affinity?.peers,summary:affinity?.summary};
 }
 
 function buildOrganization(links:readonly Fact[], {lens="whole",maxVisits=64_000_000}:StructureOptions,method?:Method) {

@@ -28,7 +28,7 @@ function drawExample() {
             contacts:indices.map(i=>({evidence:[edges[i].id],types:[edges[i].predicate]}))
         }))};
     preview.show({nodes,edges,round:0,destinationRound:0,lens:'whole',companion},
-        {key:'sample-layout',focus:'0',selected:'0',depth:0,hidden:[],omit:[],mode:config.mode},
+        {key:'sample-layout',focus:'0',selected:'0',surface:config.surface==='universe'?'plane':config.surface,depth:0,hidden:[],omit:[],mode:config.mode},
         new Map(nodes.map(n=>[n.id,n])),n=>colors[+n.id%3]);
 }
 const pages=()=>[
@@ -93,8 +93,13 @@ function shapeSettings() {
 }
 function graph() {
     return section(L('Projection','投影'),[
-        choice('surface',L('Default surface','默认曲面'),[['plane',L('Plane','平面')],['sphere',L('Sphere','球面')],['strata',L('Strata','多层')]]),
+        choice('surface',L('Default surface','默认曲面'),[['plane',L('Plane','平面')],['sphere',L('Sphere','球面')],['strata',L('Strata','多层')],['universe',L('Universe','沉浸宇宙')]]),
         slider('elevation',L('Plane relief','平面起伏'),0,180,5),
+        toggle('starfield',L('Plane · close-up stars','平面 · 近景星空')),
+        choice('renderer',L('Universe renderer','沉浸宇宙渲染'),[['auto',L('Auto · GPU preferred','自动 · 优先 GPU')],['eco',L('Low power','节能')],['cpu',L('Compatibility · Canvas','兼容 · Canvas')]]),
+        slider('galaxy',L('Universe · Milky Way','沉浸宇宙 · 银河亮度'),0,150,5),
+        toggle('musicAuto',L('Universe · shuffle on entry','沉浸宇宙 · 进入时随机播放')),
+        slider('musicVolume',L('Universe · music volume','沉浸宇宙 · 音乐音量'),0,100),
         slider('altitude',L('Layer separation','层间距离'),40,240,5)
     ])+section(L('Layout','布局'),[
         choice('mode',L('Default layout','默认布局'),[['network',L('Branches','分支')],['field',L('Field','按领域')],['layers',L('Layers','分层')]]),

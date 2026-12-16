@@ -22,12 +22,16 @@ copy(join(work,'version.txt'),'version.txt');
 copy(join(here,'runtime.mjs'),'Web/runtime.mjs');
 for(const name of ['server.mjs','kg.mjs','catalog.mjs','map-worker.mjs','maps.mjs','map-storage.mjs'])
     copy(join(src,name),'Web/'+name);
-for(const name of ['index.html','map.css'])copy(join(src,'client',name),'Web/client/'+name);
-// Serve a single entry module in the installed build. Keep the review
+for(const name of ['index.html','map.css','milkyway.webp'])copy(join(src,'client',name),'Web/client/'+name);
+// Keep Universe in its own on-demand bundle, as well as the review
 // diff library, Markdown and KaTeX separate until their first use.
 await build({entryPoints:[join(src,'client/app.mjs')],bundle:true,platform:'browser',
-    target:'es2022',format:'esm',minify:true,external:['/diff.mjs'],
+    target:'es2022',format:'esm',minify:true,external:['/diff.mjs','./universe.mjs'],
     outfile:join(app,'Web/client/app.mjs'),legalComments:'eof'});
+await build({entryPoints:[join(src,'client/universe.mjs')],bundle:true,platform:'browser',
+    target:'es2022',format:'esm',minify:true,external:['./score.mjs'],outfile:join(app,'Web/client/universe.mjs'),legalComments:'eof'});
+await build({entryPoints:[join(src,'client/score.mjs')],bundle:true,platform:'browser',
+    target:'es2022',format:'esm',minify:true,outfile:join(app,'Web/client/score.mjs'),legalComments:'eof'});
 const katex='katex/dist/';
 for(const name of [katex+'katex.min.js',katex+'katex.min.css','markdown-it/dist/markdown-it.min.js',
         ...readdirSync(join(modules,katex,'fonts')).filter(n=>n.endsWith('.woff2')).map(n=>katex+'fonts/'+n)])
@@ -60,7 +64,10 @@ for(const result of Object.values(output.metafile.outputs)) for(const key of Obj
     const count=names[0].startsWith('@')?2:1;
     packages.add(join(parts.slice(0,-1).join('/node_modules/'),'node_modules',...names.slice(0,count)));
 }
-const notices=[];
+const notices=[`Milky Way panorama, Deep Star Maps 2020 (SVS 4851), Ernie Wright
+NASA/Goddard Space Flight Center Scientific Visualization Studio.
+Gaia DR2: ESA/Gaia/DPAC. https://svs.gsfc.nasa.gov/4851/
+Source: milkyway_2020_4k.exr, celestial coordinates. Adapted for low-light display in CAgE Map.`];
 for(const dir of [...packages].sort()) {
     if(!existsSync(join(dir,'package.json'))) continue;
     const p=JSON.parse(read(join(dir,'package.json')));

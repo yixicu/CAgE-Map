@@ -1,7 +1,7 @@
 import {esc,kind,field,secondary} from './icons.mjs';
 import {isPicture} from './artwork.mjs';
 import {L,config} from './preferences.mjs';
-import {glyph,shapeOf,geodesic,neutral,turn,compose,rotate,face,tween,globeDrag,
+import {glyph,shapeOf,geodesic,neutral,compose,rotate,globePose,globeAngles,globeCenter,tween,globeDrag,
     cameraBasis,discCamera,discLens,discProject,discGround,discThickness,viewVector,groundDelta,planeTransform,planeHeight,rollAngle} from './space.mjs';
 import {addRelief} from './relief.mjs';
 import {relationColor,scene,place,resetFrame,spacingScale,neighborhoodLimit,tidyDrop,fieldKey} from './layout.mjs';
@@ -10,7 +10,7 @@ import {regionsFor,batches,overview,fieldMotion,fieldPressure} from './field-vie
 import {areaSelection} from './selection.mjs';
 import {contextMenu} from './context.mjs';
 import {motionLayer} from './motion.mjs';
-import {observe,panorama,skySample,meterPath} from './disc.mjs';
+import {observe,skyBlend,panorama,skySample,meterPath} from './disc.mjs';
 
 const clamp=(x,lo,hi)=>Math.max(lo,Math.min(hi,x));
 function caption(n,limit) {
@@ -251,21 +251,27 @@ export function network(root,actions) {
         setArrows(e,arrows);
         e.el.lastElementChild.setAttribute('d',line);
     }
-    let preview,sky,skyLayer,lens;
+    let preview,sky,skyLayer,lens,bearing;
+    function skyAmount(){
+        return mode==='plane'&&config.elevation&&config.starfield&&!settings.route?skyBlend(cam.z,density):0;
+    }
     function skyView(size){
-        if(mode==='plane'&&config.elevation&&!settings.route&&cam.z>1.5&&size>.62)
-            return observe(model.nodes,cam,w,h,size,selected(),labelSpace());
+        const blend=skyAmount();
+        if(blend>0)return observe(model.nodes,cam,w,h,size,selected(),labelSpace(),blend);
     }
     function skyMarkup(view,reserve=view.reserve,suffix=''){
         model.stars??=skySample(model.nodes);
         return panorama(model.stars,cam,w,h,basis,view,root.id+suffix,
             document.documentElement.classList.contains('light-canvas'),config.regions,reserve,lens);
     }
+    let wheel;
     function endPreview(){
+        wheel=null;
         preview?.clear();
         preview=null;
     }
     function finishNavigation(){
+        wheel=null;
         if(!preview)return;
         cancelAnimationFrame(frame);
         if(motion)finishField();
@@ -277,6 +283,7 @@ export function network(root,actions) {
         return !!preview;
     }
     function markerScale(){
+        if(mode==='sphere')return clamp(density*cam.z,.085,.76);
         if(!dense)return 1;
         const scale=mode==='strata'?density*.85*Math.sqrt(Math.cos(cam.pitch)):density;
         return clamp(scale*cam.z,mode==='plane' ? .19 : .11,1);
@@ -284,23 +291,54 @@ export function network(root,actions) {
     function markerSize(n,size,view=sky){
         if(n.chosen||n.onPath)return n.baseSize;
         if(view)return n.baseSize*size*n.magnitude;
-        if(!dense)return n.baseSize;
+        if(!dense&&!n.view)return n.baseSize;
         if(n.upper)return n.baseSize*clamp(size*2,.72,1);
         // The projected area of a surface patch falls towards the limb.
-        const depth=n.view?Math.sqrt(.065+.935*Math.abs(n.view[2])):1;
+        const depth=n.view?Math.sqrt(.10+.9*Math.abs(n.view[2]))*(n.view[2]<0 ? .48 : 1):1;
         return n.baseSize*size*depth;
     }
     function paintPreview(pose,guides){
         const size=markerScale();
         const view=!pose&&skyView(size);
-        preview.paint(cam,n=>markerSize(n,size,view),pose,guides,view,view&&skyMarkup(view,undefined,'-orbit'));
+        preview.paint(cam,n=>markerSize(n,size,view||null),pose,guides,view,view&&skyMarkup(view,undefined,'-orbit'));
+    }
+    function indicate(axis){
+        if(!bearing)return;
+        const heading=cam.yaw+cam.roll;
+        const angle=axis==='pitch'?cam.pitch:axis==='roll'?cam.roll:heading;
+        const degrees=Math.round(Math.atan2(Math.sin(angle),Math.cos(angle))*180/Math.PI);
+        bearing.style.setProperty('--heading',heading+'rad');
+        bearing.style.setProperty('--bank',cam.roll+'rad');
+        bearing.style.setProperty('--rise',Math.sin(cam.pitch)*9+'px');
+        bearing.dataset.axis=axis||'';
+        const label=(axis==='pitch'?'↕ ':axis==='roll'?'⟳ ':'↔ ')+degrees+'°';
+        if(bearing.lastElementChild.textContent!==label)bearing.lastElementChild.textContent=label;
+    }
+    function levelCamera(){
+        if(drag||!world)return;
+        finishField();finishNavigation();
+        cancelAnimationFrame(frame);
+        const anchor=selected()??sky?.focus;
+        const x=anchor&&cam.x+anchor.x*cam.z,y=anchor&&cam.y+anchor.y*cam.z;
+        const keep=anchor&&x>=0&&x<w&&y>=0&&y<h;
+        // Use the same point on the working plane even on a panned map.
+        const u=(w/2-cam.x)/cam.z-w/2,v=(h/2-cam.y)/cam.z-h/2;
+        const ground=mode!=='sphere'&&!keep&&discGround(basis,lens,u,v,0);
+        resetOrientation();
+        if(mode==='sphere'&&keep)cam.q=globeCenter(anchor.unit);
+        projectScene();
+        const p=ground?discProject({},basis,lens,...ground,0,w/2,h/2):null;
+        cam.x=(keep?x:w/2)-(keep?anchor.x:p?.x??w/2)*cam.z;
+        cam.y=(keep?y:h/2)-(keep?anchor.y:p?.y??h/2)*cam.z;
+        cam.centered=false;
+        position(true);
     }
     function resetOrientation(){
         cam.roll=0;
         cam.disc=mode==='plane';
         cam.eye=undefined;
-        cam.yaw=cam.disc?0:-.09;
-        cam.pitch=cam.disc?(config.elevation ? .12:0):cam.layers>1?1.19:1.03;
+        cam.yaw=mode==='strata'?-.09:0;
+        cam.pitch=mode==='sphere'?0:cam.disc?(config.elevation ? .12:0):cam.layers>1?1.19:1.03;
         cam.q=neutral;
     }
     // Coordinates for the map, the stacked decks and an eventual volume share
@@ -310,7 +348,7 @@ export function network(root,actions) {
         bw=Math.min(w,h*ratio);bh=bw/ratio;
         if(mode==='sphere'){
             radius=Math.max(30,Math.max(Math.min(w,h)*.45,dense?16*Math.sqrt(nodes.length):0)*spacingScale());
-            if(dense)density=radius/(21*Math.sqrt(nodes.length));
+            density=radius/(33*Math.sqrt(nodes.length));
         }else if(mode==='strata'){
             const levels=model.levels=[0,...(relief?.levels??[])];
             // The stacked view has several short horizontal decks. Use their
@@ -397,7 +435,7 @@ export function network(root,actions) {
         // A detail view has its own backdrop. Rebuild the overview washes
         // once on exit, even if that happens through a wheel zoom.
         if(config.regions){
-            if(cam.disc&&config.elevation&&!settings.route&&cam.z>=2.75&&markerScale()>=.92)model.washStale=true;
+            if(skyAmount()===1)model.washStale=true;
             else paintWashes(dirty);
         }
         let left=0,top=0,right=w,bottom=h;
@@ -446,7 +484,7 @@ export function network(root,actions) {
         // Only detail views need feet. Their centres project the same (u,v)
         // at zero height, so the offset is parallax, not a fixed drop shadow.
         const d=n.height*cam.z/k;
-        if(k<.68||Math.abs(d)<2||sky&&!sky.guides.includes(n)){
+        if(k<(sky ? .3 : .68)||Math.abs(d)<2||sky&&!sky.guides.includes(n)){
             if(n.foot){n.foot.remove();n.foot=null;}
             return;
         }
@@ -456,6 +494,24 @@ export function network(root,actions) {
             n.foot=n.el.firstElementChild;
         }
         n.foot.setAttribute('transform',`translate(${n.dropX*cam.z/k} ${n.dropY*cam.z/k})`);
+    }
+    function summaryAt(size){
+        return dense&&mode==='plane'&&model.current&&config.regions&&size<.62;
+    }
+    function currents(size){
+        const summary=summaryAt(size);
+        if(!summary&&!model.channels)return;
+        const view=summary?overview(model,cam.z,root.id,selected()):null;
+        model.channels=view?.links;
+        const bands=world.querySelector('.currents'),titles=world.querySelector('.field-headings');
+        bands.innerHTML=view?.bands??'';
+        titles.innerHTML=view?.labels??'';
+        // These elements are separate from the moving canvas. Fade the
+        // overview while zooming, before the first group of local stars.
+        const opacity=clamp((.62-size)/.22,0,1);
+        bands.style.opacity=opacity;
+        titles.style.opacity=opacity*(settings.selected ? .6 : 1);
+        world.classList.toggle('summarized',!!view);
     }
     function position(reflow=false,dirty) {
         if (!world||!cam) return;
@@ -477,6 +533,8 @@ export function network(root,actions) {
         }
         if (reflow&&reflow!=='pan') {
             const z=cam.z;
+            if(mode==='sphere'&&!drag?.moved)Object.assign(cam,globeAngles(basis));
+            indicate(drag?.moved?(drag.chord?'roll':drag.axis):null);
             area?.scale(z);
             regions.setAttribute('transform','scale('+z+')');
             if(mode==='strata')regions.querySelector('.guides').style.setProperty('--deck-label',12/z+'px');
@@ -496,19 +554,13 @@ export function network(root,actions) {
                 if(sky)washes.style.setProperty('--fade',1-sky.blend);
                 else washes.style.removeProperty('--fade');
             }
-            const summary=dense&&mode==='plane'&&model.current&&config.regions&&size<.62;
+            const summary=summaryAt(size);
             const k=z/detailZ;
             // In this zoom interval glyph radii and positions scale together. Reuse
             // the drawing, but lay out the headings and flow arrows in screen pixels.
             const reuse=reflow==='zoom'&&summary&&model.channels&&!settings.selected&&!area?.tool&&!lead&&
                 density*z>=.19&&density*detailZ>=.19&&density*detailZ<.62&&k>=.8&&k<=1.25;
-            if(model.current&&dense&&mode==='plane'){
-                const view=summary?overview(model,z,root.id,selected()):null;
-                model.channels=view?.links;
-                world.querySelector('.currents').innerHTML=view?.bands??'';
-                world.querySelector('.field-headings').innerHTML=view?.labels??'';
-                world.classList.toggle('summarized',!!view);
-            }
+            currents(size);
             if(reuse){
                 if(k===1)geometry.removeAttribute('transform');
                 else geometry.setAttribute('transform','scale('+k+')');
@@ -615,7 +667,7 @@ export function network(root,actions) {
                 n.crowded=!!hide;
                 n.el.classList.toggle('crowded',n.crowded);
             }
-            if(dense&&n.view&&!hide)n.el.style.setProperty('--caption-scale',n.baseSize/n.r);
+            if(n.view&&!hide)n.el.style.setProperty('--caption-scale',n.baseSize/n.r);
             if(!hide&&sparse)fields.add(field(n));
             if(!hide&&!guide)reserve(x,labelY,n.labelWidth,true,half);
         }
@@ -633,7 +685,7 @@ export function network(root,actions) {
         clearTimeout(settle);
         const n=selected(),from={...cam};
         const faceNode=mode==='sphere'&&n;
-        const next=faceNode?face(cam.q,n.unit):cam.q;
+        const next=faceNode?globeCenter(n.unit,cam.roll):cam.q;
         let z=cam.z;
         if (n&&model.relief&&!cam.manualZoom) {
             const units=model.relief.places.filter(p=>p.base.includes(n));
@@ -687,7 +739,7 @@ export function network(root,actions) {
         cam.z=1;cam.manualZoom=false;
         if(!area?.tool){
             resetOrientation();
-            cam.q=mode==='sphere'&&selected()?face(neutral,selected().unit):neutral;
+            cam.q=mode==='sphere'&&selected()?globeCenter(selected().unit):neutral;
         }
         projectScene();
         if (settings.route) return center();
@@ -701,29 +753,51 @@ export function network(root,actions) {
         cam.centered=false;
         position(true);
     }
-    function zoom(factor,anchor=cursor) {
+    function zoom(factor,anchor=cursor,continuous=false) {
         if (!cam||!world||drag) return;
-        // Zoom controls reuse the last position over the drawing, never their own rectangle.
         const {x,y}=anchor?point(anchor):{x:w/2,y:h/2};
         finishField();
-        finishNavigation();
+        if(!wheel)finishNavigation();
         highlight(null);
         menu?.close();
         cancelAnimationFrame(frame);
         clearTimeout(settle);
         cam.centered=false;
         cam.manualZoom=true;
-        const prev=cam.z;
+        // Accumulate input against the requested destination. A fast touchpad
+        // can deliver many events between two display frames.
+        const prev=wheel||cam;
         const limit=cam.disc&&dense?clamp(3.6/density,6,24):6;
-        cam.z=clamp(prev*factor,.025,limit);
-        cam.x=x-(x-cam.x)*cam.z/prev;
-        cam.y=y-(y-cam.y)*cam.z/prev;
-        frame=requestAnimationFrame(()=>{
-            if(!dense)return position(true);
-            // Transform the existing drawing during wheel input. Refit glyphs once at rest.
-            position();
-            if(painted.z!==cam.z)settle=setTimeout(()=>position('zoom'),130);
-        });
+        const z=clamp(prev.z*factor,.025,limit);
+        wheel={x:x-(x-prev.x)*z/prev.z,y:y-(y-prev.y)*z/prev.z,z};
+        if(!continuous||matchMedia('(prefers-reduced-motion: reduce)').matches)Object.assign(cam,wheel);
+        frame=requestAnimationFrame(advanceZoom);
+    }
+    function advanceZoom(){
+        if(!wheel)return;
+        const target=wheel,ratio=target.z/cam.z;
+        const more=ratio>1.19||ratio<1/1.19;
+        if(more){
+            const k=(clamp(ratio,1/1.19,1.19)-1)/(ratio-1);
+            for(const key of ['x','y','z'])cam[key]+=(target[key]-cam[key])*k;
+        }else Object.assign(cam,target);
+        // Keep foreground symbols legible mid-gesture without reprojecting XYZ.
+        const close=mode==='plane'&&(settings.selected||markerScale()>=.43||preview);
+        if(dense&&close&&navigating()){
+            world.ownerSVGElement.style.transform='';
+            world.setAttribute('transform',`translate(${cam.x} ${cam.y})`);
+            currents(markerScale());
+            paintPreview();
+        }
+        else if(!dense)position(true);
+        else position();
+        if(more){
+            wheel=target;
+            frame=requestAnimationFrame(advanceZoom);
+        }else if(dense&&(preview||painted.z!==cam.z)){
+            wheel=target;
+            settle=setTimeout(()=>position('zoom'),110);
+        }else wheel=null;
     }
     // This is an annotation of the projected points. Never touch forces, arcs or camera.
     let lead;
@@ -915,6 +989,9 @@ export function network(root,actions) {
         const axes=model.cross&&mode==='plane'?`<text x="${w/2-.28*Math.min(w,h*ratio)*spacingScale()}" y="18">${L('From','出发')} · L${data.round}</text><text x="${w/2+.28*Math.min(w,h*ratio)*spacingScale()}" y="18">${L('To','目标')} · L${data.destinationRound}</text>`:'';
         root.innerHTML=`<svg viewBox="0 0 ${w} ${h}" class="board ${mode} ${dense?'dense':''}" aria-label="${L('Knowledge graph','知识节点和有向关系')}">
            ${symbols.length?'<defs>'+symbols.join('')+'</defs>':''}<g class="world ${settings.route?'routing':settings.selected?'selected':''}"><g class="regions"><g class="guides"></g><g class="tints"></g><g class="axes">${axes}</g><g class="stems"></g></g><g class="currents"></g><g class="geometry"><g class="back-points"></g>${paths}<g class="front-points">${points}</g></g><g class="field-headings"></g></g></svg>
+           ${visit?`<button type="button" class="bearing" title="${L('Reset orientation','恢复初始朝向')}" aria-label="${L('Reset orientation','恢复初始朝向')}">
+               <svg viewBox="-21 -21 42 42" aria-hidden="true"><circle r="18"/><path class="level" d="M-11 0H11"/>
+               <g><path d="M0 -17L-4 -8L0 -10L4 -8Z"/><path d="M0 16V11M-16 0H-12M16 0H12"/></g></svg><span></span></button>`:''}
            <button class="minimap" aria-label="${L('Map navigator','图谱导航')}" title="${L('Click to navigate','点击定位')}" hidden><svg viewBox="0 0 ${w} ${h}"><g stroke-linecap="round" stroke-width="16" fill="none"></g><circle r="0"/><rect/></svg></button>
            ${model.relief?.limited?'<small class="limited">'+L('Selected flows','部分聚合连线')+'</small>':truncated||data.local?'<small class="limited">'+(L('Nearby','附近')+' · '+nodes.length+' / '+(model.macro?data.groups.length:data.total??data.nodes.length))+'</small>':''}`;
         world=root.querySelector('.world');regions=root.querySelector('.regions');
@@ -938,6 +1015,8 @@ export function network(root,actions) {
         world.querySelectorAll('.arc').forEach(el=>edges[el.dataset.edge].el=el);
         if(settings.selected)focusContrast();
         if (lead) hint(lead);
+        bearing=root.querySelector('.bearing');
+        if(bearing)bearing.onclick=levelCamera;
         mini=root.querySelector('.minimap');
         mini.onclick=e=>{
             if (!e.detail) return fit();
@@ -978,7 +1057,7 @@ export function network(root,actions) {
         const unit=e.deltaMode===1?16:e.deltaMode===2?h:1;
         if(!e.deltaY)return;
         cursor={clientX:e.clientX,clientY:e.clientY};
-        zoom(Math.exp(clamp(-e.deltaY*unit*.0016,-.45,.45)));
+        zoom(Math.exp(clamp(-e.deltaY*unit*.0016,-.45,.45)),cursor,true);
     },{passive:false});
     // One screen-space label follows the camera. Keep it out of the SVG and exported images.
     function placeTitle() {
@@ -1339,7 +1418,7 @@ export function network(root,actions) {
     }
     // The second mouse button can arrive as a pointermove, without another pointerdown.
     function chord(e) {
-        if (!world||drag?.chord||usedChord||mousePointer===undefined||e.target.closest('.minimap')) return;
+        if (!world||drag?.chord||usedChord||mousePointer===undefined||e.target.closest('.minimap,.bearing')) return;
         usedChord=true;
         menu?.close();
         cancel(!!(drag?.rows||drag?.trace||drag?.zone));
@@ -1356,9 +1435,9 @@ export function network(root,actions) {
             usedChord=false;
             mousePointer=e.pointerId;
         }
-        if (![0,1,2].includes(e.button)||!world||drag||e.target.closest('.minimap')) return;
+        if (![0,1,2].includes(e.button)||!world||drag||e.target.closest('.minimap,.bearing')) return;
         let target=e.target;
-        if(preview||motion){
+        if(preview||motion||wheel){
             finishField();finishNavigation();
             target=document.elementFromPoint(e.clientX,e.clientY)??target;
         }
@@ -1373,19 +1452,32 @@ export function network(root,actions) {
     // offsets are sub-pixel, so the same affine preview also covers tilting.
     function turnCamera(dx,dy){
         const {old,start}=drag;
+        // Resolve intent once, in screen coordinates. A shaky hand, or a
+        // rolled camera, must not introduce motion along the other axis.
+        if(!drag.chord){
+            if(!drag.axis){
+                const x=Math.abs(dx),y=Math.abs(dy);
+                if(Math.max(x,y)<12&&Math.abs(x-y)<3)return;
+                drag.axis=x>=y?'yaw':'pitch';
+            }
+            if(drag.axis==='yaw')dy=0;
+            else dx=0;
+        }
         let matrix,px=w/2,py=h/2,height=0;
         if(drag.chord){
             drag.angle+=rollAngle(dx-drag.lastX,dy,h);
             drag.lastX=dx;
             const t=drag.angle,c=Math.cos(t),s=Math.sin(t);
             matrix=[c,s,-s,c];
+            cam.roll=old.roll+t;
             if(mode==='sphere')cam.q=compose([Math.cos(t/2),0,0,Math.sin(t/2)],old.q);
-            else cam.roll=old.roll+t;
         }else if(mode==='sphere'){
-            cam.q=compose(turn(dx/(old.z*radius),dy/(old.z*radius)),old.q);
+            const reach=Math.max(145,old.z*radius);
+            cam.yaw=old.yaw+dx/reach;
+            cam.pitch=clamp(old.pitch-dy/reach,-Math.PI/2,Math.PI/2);
+            cam.q=globePose(cam.yaw,cam.pitch,old.roll);
         }else{
-            const c=Math.cos(old.roll),s=Math.sin(old.roll);
-            const x=c*dx+s*dy,y=c*dy-s*dx;
+            const x=dx,y=dy;
             if(mode==='strata'){
                 cam.yaw=old.yaw+x*3.4/w;
                 cam.pitch=clamp(old.pitch-y*1.7/h,.24,1.36);
@@ -1399,6 +1491,7 @@ export function network(root,actions) {
                     const p=discProject({},m,discLens(m,bw,bh,model.thickness,cam.eye),gx,gy,height,w/2,h/2);
                     cam.x=px-p.x*old.z;cam.y=py-p.y*old.z;
                     cam.centered=false;
+                    indicate(drag.axis);
                     return reproject();
                 }
             }
@@ -1406,6 +1499,7 @@ export function network(root,actions) {
             if(drag.pivot)({px,py,height}=drag.pivot);
         }
         cam.centered=false;
+        indicate(drag.chord?'roll':drag.axis);
         if(matrix){
             const [a,b,c,d]=matrix;
             const tx=px-a*px-c*py,ty=py-b*px-d*py;
@@ -1429,11 +1523,11 @@ export function network(root,actions) {
     }
     root.onpointermove=e=>{
         if (e.pointerType==='mouse') {
-            if(!drag&&!e.target.closest('.minimap'))cursor={clientX:e.clientX,clientY:e.clientY};
+            if(!drag&&!e.target.closest('.minimap,.bearing'))cursor={clientX:e.clientX,clientY:e.clientY};
             if ((e.buttons&3)===3) chord(e);
             else if (drag?.chord) cancel(false);
         }
-        if (!drag&&!motion&&!area?.tool&&e.pointerType==='mouse') hover(e.target.closest('.point,.arc'));
+        if (!drag&&!motion&&!preview&&!area?.tool&&e.pointerType==='mouse') hover(e.target.closest('.point,.arc'));
         if (!drag||e.pointerId!==drag.pointer) return;
         // Keep pointermove independent of layout reads, even on a dense SVG.
         const dx=e.clientX-drag.clientX,dy=e.clientY-drag.clientY;
@@ -1476,7 +1570,11 @@ export function network(root,actions) {
         if(drag.rows)shift(drag.rows,a,b,drag.n,drag.original?.shape);
         else {
             cam.centered=false;
-            cam.x=old.x+dx;cam.y=old.y+dy;position();
+            cam.x=old.x+dx;cam.y=old.y+dy;
+            if(sky&&navigating()){
+                cancelAnimationFrame(frame);
+                frame=requestAnimationFrame(()=>paintPreview());
+            }else position();
         }
     };
     function activate(el,event) {
@@ -1546,6 +1644,7 @@ export function network(root,actions) {
             else if(sky&&!drag.rows&&!drag.zone&&!drag.trace)position(true,{nodes:new Set(),edges:new Set()});
         }
         root.classList.remove('chord','orbit');
+        if(drag.orbit||drag.chord)indicate();
         drag.line?.remove();
         drag.target?.classList.remove('drop');
         drag=null;
@@ -1607,7 +1706,15 @@ export function network(root,actions) {
         if (['Enter',' '].includes(e.key)) {e.preventDefault();activate(el,e);}
     };
     new ResizeObserver(()=>{if (w!==root.clientWidth||h!==root.clientHeight) draw(false);}).observe(root);
-    return {show(snapshot,prefs,lookup,color,reset=true) {
+    return {suspend(){
+        cancel();finishField(false);endPreview();menu?.close();
+        if(area?.tool)area.use('',cam);
+        cancelAnimationFrame(frame);
+        clearTimeout(hoverTimer);clearTimeout(settle);
+        data=settings=model=names=tint=world=geometry=cam=regions=mini=fieldUndo=lit=hoverTarget=null;
+        sky=skyLayer=lens=bearing=lead=runner=pins=cursor=tab=null;
+        root.replaceChildren();
+    },show(snapshot,prefs,lookup,color,reset=true) {
         finishField();
         const surface=prefs.surface||config.surface;
         const changed=settings?.allNodes!==prefs.allNodes||tab!==(prefs.tab||root)||surface!==mode||

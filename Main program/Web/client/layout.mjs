@@ -132,7 +132,7 @@ export function scene(data,settings,names,tint) {
     if (route) for (const id of route.ids.slice(1)) if (map.has(id)) queue.push(map.get(id));
     for (const n of queue) n.onPath=onPath.has(n.id);
     queue.forEach((n,i)=>n.level=route&&i>0?1:0);
-    const limited=(settings.allNodes===false||route)&&nodes.length>neighborhoodLimit;
+    const limited=settings.surface!=='universe'&&(settings.allNodes===false||route)&&nodes.length>neighborhoodLimit;
     if(limited)neighborhood(queue,map,center,depth,neighborhoodLimit+settings.omit.length);
     else for (const n of queue) {
         if (depth && n.level>=depth) continue;
@@ -269,14 +269,24 @@ export function place(data,model,settings,names,tint,tab,pinKey,pins,w,h) {
         if(full&&space.current?.frame)cache.base={source,axis:config.axis,ratio,frame:space.current.frame};
         space.complete=seed.nodes.length;
         space.links=seed.edges.length;
-        const fresh=[];
+        const fresh=[],globe=pinKey.endsWith(':sphere');
         for (const n of seed.nodes) {
             const p=points.get(n.id)??{u:.5+(n.x/width-.5)*k,v:.5+(n.y/height-.5)*k};
+            if(globe&&!p.unit){
+                p.region=field(n);
+                const pin=pins[n.id];
+                if(pin?.length===3)p.unit=pin;
+            }
             fresh.push(p);
         }
-        if (pinKey.endsWith(':sphere')) {
-            const occupied=seed.nodes.map(n=>pins[n.id]?.length===3&&points.has(n.id)?pins[n.id]:points.get(n.id)?.unit).filter(Boolean);
-            onSphere(fresh.filter(p=>!p.unit),occupied);
+        if(globe){
+            const occupied=[],open=[];
+            for(const [i,p] of fresh.entries()){
+                const pin=pins[seed.nodes[i].id];
+                if(p.unit)occupied.push(pin?.length===3?pin:p.unit);
+                else open.push(p);
+            }
+            onSphere(open,occupied);
         }
         seed.nodes.forEach((n,i)=>points.set(n.id,fresh[i]));
         for (const e of seed.edges) bends.set(e.id,e.bend);

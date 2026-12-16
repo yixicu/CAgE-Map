@@ -5,6 +5,8 @@ import {extractProofDependencies,maskBridge,predictSupport} from './metamath-cor
 import {readMizar} from './mizar-corpus.mjs';
 import {scoreRegionPairs,stitchRegionPairs,shortlistRegionPairs,verifyRegionShortlist} from '../Main program/Web/experiments/region-forecast.mjs';
 
+import {scoreRoleAnalogies} from '../Main program/Web/experiments/region-role-analogy.mjs';
+
 const sha=x=>createHash('sha256').update(x).digest('hex');
 const fresh=process.argv.includes('--fresh');
 const [physPath,mmPath,mizarDir]=process.argv.slice(2).filter(x=>x!=='--fresh');
@@ -64,6 +66,12 @@ function orderedBenchmark(nodes,edges,groupOf){
         const result=scoreRegionPairs(n,visible);
         const ms=performance.now()-start;
         if(result.status!=='evaluated') throw Error('Benchmark exhausted budget');
+        const roleStart=performance.now();
+        const role=scoreRoleAnalogies(n,visible.map(([from,to,count])=>({from,to,count})));
+        const roleMs=performance.now()-roleStart;
+        if(role.limited) throw Error('Role analogy exhausted budget');
+        const roleScores=Object.fromEntries(['weighted','binary'].map(kind=>
+            [kind,new Map([...role.scores].map(([k,v])=>[k,v[kind]]))]));
         const out=Array(n).fill(0), incoming=Array(n).fill(0);
         for(const [i,j,w] of visible){out[i]+=w;incoming[j]+=w;}
         const visibleRaw=raw.filter(([i,j])=>!truth.has(nodeRegions[i]*n+nodeRegions[j]));
@@ -107,7 +115,9 @@ function orderedBenchmark(nodes,edges,groupOf){
                 recall:hit(forecast,truth,truth.size),verifiedRecall:hit(selectedResult.direct,truth,truth.size),
                 visits:selectedResult.visits,ms:elapsed};
         });
-        runs.push({shortlists,fullDirectMs,fullDirectVisits:fullDirect.visits,hidden:truth.size,degreeRecall:hit(result.degree,truth,truth.size),
+        runs.push({roleRecall:hit(roleScores.weighted,truth,truth.size),
+            binaryRoleRecall:hit(roleScores.binary,truth,truth.size),
+            roleCoverage:support(roleScores.weighted),roleVisits:role.visits,roleMs,shortlists,fullDirectMs,fullDirectVisits:fullDirect.visits,hidden:truth.size,degreeRecall:hit(result.degree,truth,truth.size),
             pathRecall:hit(result.paths,truth,truth.size),pathCoverage:covered,
             directionWin:oriented?wins/oriented:null,directionTie:oriented?ties/oriented:null,
             degreeCoverage:support(result.degree),zeroOut,zeroIn,
@@ -124,9 +134,9 @@ function orderedBenchmark(nodes,edges,groupOf){
             return {cap:rows[0].cap,...Object.fromEntries(['size','coverage','recall','verifiedRecall','visits']
                 .map(k=>[k,average(rows.map(r=>r[k]))])),p95ms:percentile(rows.map(r=>r.ms),.95)};
         }),
-        ...Object.fromEntries(['hidden','degreeRecall','pathRecall','pathCoverage','directionWin','directionTie','visits','degreeCoverage','zeroOut','zeroIn','directCoverage','internalCoverage',
+        ...Object.fromEntries(['hidden','degreeRecall','roleRecall','binaryRoleRecall','roleCoverage','roleVisits','pathRecall','pathCoverage','directionWin','directionTie','visits','degreeCoverage','zeroOut','zeroIn','directCoverage','internalCoverage',
             'directRecall','normalizedRecall','internalRecall','stitchVisits','fullDirectVisits']
-            .map(k=>[k,average(runs.map(r=>r[k]).filter(x=>x!==null))])),p95ms:percentile(runs.map(r=>r.ms),.95),stitchP95ms:percentile(runs.map(r=>r.stitchMs),.95),fullDirectP95ms:percentile(runs.map(r=>r.fullDirectMs),.95)};
+            .map(k=>[k,average(runs.map(r=>r[k]).filter(x=>x!==null))])),p95ms:percentile(runs.map(r=>r.ms),.95),roleP95ms:percentile(runs.map(r=>r.roleMs),.95),stitchP95ms:percentile(runs.map(r=>r.stitchMs),.95),fullDirectP95ms:percentile(runs.map(r=>r.fullDirectMs),.95)};
 }
 const modules=new Map(phys.nodes.map(([id,,module])=>[id,module]));
 const positions=new Map(mmNodes.map((id,i)=>[id,i]));

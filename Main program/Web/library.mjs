@@ -2,7 +2,7 @@ const { initializeServerCore } = await import('../Trilium/apps/server/src/core_i
 const { becca, becca_loader, cls, getSql, sql_init } = await import('../Trilium/packages/trilium-core/src/index.ts');
 const store = await import('../Trilium/apps/server/src/services/knowledge_store.ts');
 const { currentNodes,storedNodes } = await import('../Trilium/apps/server/src/services/knowledge_queries.ts');
-import { createHash } from 'node:crypto';
+import { createHash,randomUUID } from 'node:crypto';
 import { context } from '../Trilium/packages/trilium-core/src/services/knowledge/conditions.ts';
 import { findPath, projectRelations } from '../Trilium/packages/trilium-core/src/services/knowledge/relations.ts';
 import { contactWeight } from '../Trilium/packages/trilium-core/src/services/knowledge/affinity.ts';
@@ -198,7 +198,7 @@ function windowFor(id,web,radius,range) {
 }
 // A display choice only. Prefer external contacts supported by several contributors,
 // then discount crowded projections. Never feed this choice back into inference.
-// Reauthorize and evaluate conditions on every request. Keep just one exact structural snapshot.
+// Keep one exact structural model. Agent calls always rebuild the authorized evidence set.
 let cached;
 function structure(lens,facts) {
     const key=createHash('sha256').update(JSON.stringify([lens,facts])).digest('hex');
@@ -227,6 +227,44 @@ function companion(model) {
         if (value>score) {score=value;best=view;}
     }
     return best;
+}
+// Each map owns its SQLite connection in a separate worker. total_changes()
+// tracks our own writes, data_version covers commits from other connections.
+function revision(){
+    const {writes,external}=one('SELECT total_changes() AS writes, data_version AS external FROM pragma_data_version');
+    return writes+':'+external;
+}
+function predictions(model,round,id,destinationRound,limit){
+    const predicted=model.predict(round,id,destinationRound).forecast().suggestions(limit);
+    return predicted.slice(0,limit).map(row=>({...row,tied:predicted.length>limit &&
+        Math.abs(row.probability-predicted[limit].probability)<1e-12}));
+}
+// Only the human drawing can reuse a frame. Never share agent results,
+// condition sets, local neighbourhoods or records from different revisions.
+function drawing(args){
+    const {id,ifView,...request}=args;
+    const key=JSON.stringify([revision(),request]);
+    const prior=cached?.drawing;
+    if(prior?.key===key&&(!prior.data.local||prior.id===id)){
+        const data=prior.data;
+        if(prior.id!==id){
+            const {round,destinationRound,edges,groups}=data;
+            const connected=round||destinationRound?groups.some(g=>g.members.includes(id)):
+                id!=null&&edges.some(e=>!e.inherited&&e.verdict==='met'&&e.subject!==e.object&&(e.subject===id||e.object===id));
+            const limit=args.limit??6;
+            const suggestions=connected?predictions(cached.model,round,id,destinationRound,limit):[];
+            if(data.analysis)data.peers=cached.model.peers(id,limit);
+            data.suggestions=suggestions;
+            prior.id=id;
+        }
+        if(ifView===prior.token)return {unchanged:prior.token,suggestions:data.suggestions,peers:data.peers};
+        return ifView===undefined?data:{...data,view:prior.token};
+    }
+    const data=graph(args,true);
+    if(data.nodes.length>12000||data.edges.length>40000||key.length>8192)return data;
+    const token=randomUUID();
+    cached.drawing={key,id,data,token};
+    return ifView===undefined?data:{...data,view:token};
 }
 function graph(args,web=false,discover=false) {
     const {given=[],predicateFilter,lens='whole',id,limit=6,radius=3,relief=false}=args;
@@ -300,12 +338,7 @@ function graph(args,web=false,discover=false) {
         directions=snapshot.directions;
     }
     const focal=outline.groups.filter(g=>g.members.includes(id));
-    let suggestions=[];
-    if (plain?attached:focal.length) {
-        const predicted=model.predict(round,id,destinationRound).forecast().suggestions(limit);
-        suggestions=predicted.slice(0,limit).map(row=>({...row,tied:predicted.length>limit &&
-            Math.abs(row.probability-predicted[limit].probability)<1e-12}));
-    }
+    const suggestions=(plain?attached:focal.length)?predictions(model,round,id,destinationRound,limit):[];
     if (web) return {nodes,edges,predicates,rounds,round,destinationRound,lens,suggestions,total,local,directions,...extras,
         companion:relief===true&&!round&&!destinationRound?(snapshot.upper??=companion(model)??null):undefined,
         groups:round||destinationRound?outline.groups:[],flows:round||destinationRound?outline.flows:[]};
@@ -557,7 +590,7 @@ function run(name,args,owner) {
         }
         if (name==='exportGraph') return snapshot(all,currentNodes);
         if (name==='inspectGraph'||name==='importGraph') return importGraph(args,name==='importGraph');
-        if (name==='graph') return graph(args,true);
+        if (name==='graph') return drawing(args);
         if (name==='term') {
             const {facet,previous='',value='',requestId}=args;
             check(['field','kind','tags'].includes(facet) && typeof previous==='string' && typeof value==='string');
@@ -684,9 +717,18 @@ export async function openLibrary(sample,fresh) {
             .flatMap(([kind,items])=>items.map(({id})=>({id,kind,version:1,status:'verified'})));
         store.changeKnowledge({...human,actor:'sample-curator',channel:'sample'},'example-review',{action:'review',decisions},scope());
     });
+    let stamp;
+    const counts=new Map();
     return (web,name,args)=>{
         let result;
-        cls.init(()=>{ result=run(name,args,web?human:agent); });
+        cls.init(()=>{
+            if(web&&(name==='vocabulary'||name==='pendingCount')){
+                const next=revision();
+                if(stamp!==next){counts.clear();stamp=next;}
+                if(!counts.has(name))counts.set(name,run(name,args,human));
+                result=counts.get(name);
+            }else result=run(name,args,web?human:agent);
+        });
         return result;
     };
 }

@@ -94,7 +94,8 @@ function shapeSettings() {
 function graph() {
     return section(L('Projection','投影'),[
         choice('surface',L('Default surface','默认曲面'),[['plane',L('Plane','平面')],['sphere',L('Sphere','球面')],['strata',L('Strata','多层')]]),
-        slider('altitude',L('Layer separation','层间距离'),40,150,5)
+        slider('elevation',L('Plane relief','平面起伏'),0,180,5),
+        slider('altitude',L('Layer separation','层间距离'),40,240,5)
     ])+section(L('Layout','布局'),[
         choice('mode',L('Default layout','默认布局'),[['network',L('Branches','分支')],['field',L('Field','按领域')],['layers',L('Layers','分层')]]),
         choice('depth',L('Neighborhood','邻域'),[[1,L('1 hop','一跳')],[2,L('2 hops','二跳')],[3,L('3 hops','三跳')],[0,L('Nearby','附近')]]),

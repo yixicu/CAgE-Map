@@ -13,8 +13,12 @@ export function shapeOf(type,custom={}) {
     return byKind.get(type.toLowerCase())||'circle';
 }
 export function glyph(shape,r,cls) {
+    const path=outline(shape,r);
+    return path?`<path class="${cls}" stroke-linejoin="round" d="${path}"/>`:`<circle class="${cls}" r="${r}"/>`;
+}
+export function outline(shape,r) {
     const count={square:4,diamond:4,hexagon:6,triangle:3,octagon:8,pentagon:5}[shape];
-    if (!count) return `<circle class="${cls}" r="${r}"/>`;
+    if (!count) return '';
     const angle=shape==='hexagon'?0:shape==='square'||shape==='octagon'?Math.PI/count:-Math.PI/2;
     const vertices=Array.from({length:count},(_,i)=>{
         const a=angle+2*Math.PI*i/count;
@@ -23,17 +27,31 @@ export function glyph(shape,r,cls) {
     const bounds=vertices.map(p=>p[1]);
     const mid=(Math.max(...bounds)+Math.min(...bounds))/2;
     const size=r*(shape==='square'?1.2:shape==='triangle'?1.25:shape==='diamond'?1.14:1.05);
-    return `<path class="${cls}" stroke-linejoin="round" d="M${vertices.map(([x,y])=>
-        (size*x).toFixed(2)+','+(size*(y-mid)).toFixed(2)).join('L')}Z"/>`;
+    return `M${vertices.map(([x,y])=>
+        (size*x).toFixed(2)+','+(size*(y-mid)).toFixed(2)).join('L')}Z`;
 }
 
 // Match equal-area sphere samples to the existing layout by successive spatial medians.
 // Only used on initial placement. Members retain their anchors when the focus moves.
-export function onSphere(items) {
-    const slots=items.map((_,i)=>{
-        const y=1-2*(i+.5)/items.length,r=Math.sqrt(1-y*y),a=i*Math.PI*(3-Math.sqrt(5));
+export function onSphere(items,occupied=[]) {
+    const count=items.length+occupied.length;
+    let slots=Array.from({length:count},(_,i)=>{
+        const y=1-2*(i+.5)/count,r=Math.sqrt(1-y*y),a=i*Math.PI*(3-Math.sqrt(5));
         return [r*Math.sin(a),y,r*Math.cos(a)];
     });
+    if(occupied.length){
+        // Samples are ordered by latitude. Only nearby rows can cover a slot.
+        // Take distinct open slots even when hundreds of nodes arrive together.
+        const span=Math.ceil(2*Math.sqrt(count)),gap=new Float64Array(count).fill(Infinity);
+        for(const [x,y,z] of occupied){
+            const center=Math.floor((1-y)*count/2);
+            for(let i=Math.max(0,center-span);i<=Math.min(count-1,center+span);i++){
+                const [a,b,c]=slots[i];
+                gap[i]=Math.min(gap[i],(x-a)**2+(y-b)**2+(z-c)**2);
+            }
+        }
+        slots=slots.map((_,i)=>i).sort((i,j)=>gap[j]-gap[i]).slice(0,items.length).map(i=>slots[i]);
+    }
     function assign(nodes,points) {
         if (nodes.length===1) { nodes[0].unit=points[0]; return; }
         const extent=a=>Math.max(...a)-Math.min(...a);
@@ -79,14 +97,114 @@ export function tween(from,to,t) {
     return norm(to.map((x,i)=>(1-t)*from[i]+t*sign*x));
 }
 
-// Orthographic camera looking down on a stack of parallel planes.
-export function project([x,y,height],yaw,pitch) {
-    const c=Math.cos(yaw),s=Math.sin(yaw),depth=x*s+y*c;
-    return [x*c-y*s,depth*Math.cos(pitch)-height*Math.sin(pitch),depth*Math.sin(pitch)+height*Math.cos(pitch)];
+// The old plane camera tilted its normal along the shortest arc. Express
+// that identical rotation as roll, inclination and azimuth for saved views.
+export function discCamera(saved){
+    if(saved.disc||saved.leanX==null)return saved;
+    const {leanX:x,leanY:y}=saved,r=Math.hypot(x,y);
+    const spin=r?Math.atan2(x,-y):0;
+    return {...saved,disc:true,yaw:-spin,pitch:Math.asin(Math.min(1,r)),roll:(saved.roll||0)+spin};
 }
-export function unproject(dx,dy,yaw,pitch) {
-    const y=dy/Math.cos(pitch),c=Math.cos(yaw),s=Math.sin(yaw);
-    return [dx*c+y*s,y*c-dx*s];
+// Half-thickness follows the mean spacing in this layout, including a
+// neighbourhood cut from a much larger library. The store stays planar.
+export const discThickness=(width,ratio,count)=>width*Math.min(.046,.35/Math.sqrt(Math.max(1,count)*ratio));
+
+// Orthographic camera. Rows give the screen X/Y and line-of-sight axes in
+// world coordinates. Trigonometry and quaternion composition run once per view.
+export function cameraBasis(surface,cam){
+    if(surface==='sphere'){
+        const x=rotate(cam.q,[1,0,0]),y=rotate(cam.q,[0,1,0]),z=rotate(cam.q,[0,0,1]);
+        return [x[0],y[0],z[0],x[1],y[1],z[1],x[2],y[2],z[2]];
+    }
+    let m;
+    if(surface==='strata'||surface==='plane'&&cam.disc){
+        const c=Math.cos(cam.yaw),s=Math.sin(cam.yaw),v=Math.cos(cam.pitch),t=Math.sin(cam.pitch);
+        m=[c,-s,0,s*v,c*v,-t,s*t,c*t,v];
+    }else{
+        // Rotate the ground normal to (x,y,z) along the shortest arc.
+        const {leanX:x=0,leanY:y=0}=cam,z=Math.sqrt(Math.max(0,1-x*x-y*y)),k=1/(1+z);
+        m=[1-x*x*k,-x*y*k,x,-x*y*k,1-y*y*k,y,-x,-y,z];
+    }
+    if(cam.roll){
+        const c=Math.cos(cam.roll),s=Math.sin(cam.roll);
+        for(let i=0;i<3;i++){
+            const a=m[i],b=m[i+3];
+            m[i]=c*a-s*b;m[i+3]=s*a+c*b;
+        }
+    }
+    return m;
+}
+export function viewVector(m,[x,y,z],out=[]){
+    out[0]=m[0]*x+m[1]*y+m[2]*z;
+    out[1]=m[3]*x+m[4]*y+m[5]*z;
+    out[2]=m[6]*x+m[7]*y+m[8]*z;
+    return out;
+}
+// Dragging an object keeps its height fixed. Invert only the two ground axes.
+export function groundDelta(m,dx,dy){
+    const det=m[0]*m[4]-m[1]*m[3];
+    return [(m[4]*dx-m[1]*dy)/det,(m[0]*dy-m[3]*dx)/det];
+}
+export function planeTransform(from,to){
+    const [a,b]=groundDelta(from,1,0),[c,d]=groundDelta(from,0,1);
+    return [to[0]*a+to[1]*b,to[3]*a+to[4]*b,to[0]*c+to[1]*d,to[3]*c+to[4]*d];
+}
+// Intersect a bounded perspective frustum with the disk. Keep its horizon
+// above the highest point to give every pick a unique inverse at fixed Z.
+// Clamp the scale on both sides, including objects behind the eye.
+export function discLens(m,bw,bh,thickness,eye=[.5,.5]){
+    const t=Math.min(1,(.91-m[8])/.67);
+    if(!thickness||t<=0)return;
+    const x=(eye[0]-.5)*bw,y=(eye[1]-.5)*bh;
+    const f=Math.max(.146*bw,1.55*thickness/m[8])/(t*t*(3-2*t));
+    return {x,y,f,u:m[0]*x+m[1]*y,v:m[3]*x+m[4]*y};
+}
+const bounded=q=>Math.min(3.4,Math.max(.54,q));
+export function discProject(n,m,lens,x,y,z,cx=0,cy=0){
+    n.gx=x;n.gy=y;
+    let k=1,q=1;
+    if(lens){
+        x-=lens.x;y-=lens.y;
+        cx+=lens.u;cy+=lens.v;
+        const floor=1-(m[6]*x+m[7]*y)/lens.f;
+        k=1/bounded(floor-m[8]*z/lens.f);
+        q=1/bounded(floor);
+    }
+    const u=m[0]*x+m[1]*y,v=m[3]*x+m[4]*y;
+    n.perspective=k;
+    n.x=cx+k*(u+m[2]*z);
+    n.y=cy+k*(v+m[5]*z);
+    n.dropX=cx+q*u-n.x;n.dropY=cy+q*v-n.y;
+    return n;
+}
+export function discGround(m,lens,u,v,z){
+    let x=0,y=0;
+    if(lens){
+        x=lens.x;y=lens.y;u-=lens.u;v-=lens.v;
+        const limit=lens.f*m[8],den=limit-m[2]*u-m[5]*v;
+        const q=den<=0?3.4:bounded((limit-z)/den);
+        u*=q;v*=q;
+    }
+    const [a,b]=groundDelta(m,u-m[2]*z,v-m[5]*z);
+    return [x+a,y+b];
+}
+export function project(point,yaw,pitch){
+    return viewVector(cameraBasis('strata',{yaw,pitch}),point);
+}
+export function unproject(dx,dy,yaw,pitch){
+    return groundDelta(cameraBasis('strata',{yaw,pitch}),dx,dy);
+}
+// A reproducible visual offset. Never encode confidence or semantic distance.
+export function planeHeight(id){
+    let h=2166136261;
+    for(let i=0;i<id.length;i++)h=Math.imul(h^id.charCodeAt(i),16777619);
+    h=Math.imul(h^(h>>>16),0x7feb352d);
+    return ((h^(h>>>15))>>>0)/4294967296;
+}
+// Only horizontal travel turns the camera. Vertical distance changes sensitivity.
+export function rollAngle(dx,dy,height){
+    const gain=Math.pow(2,Math.max(-1.5,Math.min(1.5,-3*dy/height)));
+    return dx*gain*Math.PI/Math.max(340,height*.72);
 }
 
 // Sample a great circle in world space. Normalization keeps even the offset lanes

@@ -91,10 +91,73 @@ export function deformation(g,dx,dy,x,y,amount){
     return {a,b,c,x:g.x+dx,y:g.y+dy,r:g.r,tx:dx+(1-a)*g.x-b*g.y,ty:dy-b*g.x+(1-c)*g.y};
 }
 
-export function fieldMotion(model,world,anchor,z,updateEdge,rigid){
+// A trimmed support polygon follows elongated fields without treating a stray
+// pin as a wall. Its twelve projection intervals are fixed for one gesture.
+const axes=Array.from({length:12},(_,i)=>[Math.cos(i*Math.PI/12),Math.sin(i*Math.PI/12)]);
+export function fieldPressure(groups,anchor,z){
+    const bodies=groups.map(g=>{
+        const trim=Math.floor(g.nodes.length*.018);
+        const ranges=axes.map(([u,v])=>{
+            const a=g.nodes.map(n=>z*(u*n.x+v*n.y)).sort((x,y)=>x-y);
+            return [a[trim]-3,a[a.length-1-trim]+3];
+        });
+        return {g,ranges,weight:Math.sqrt(g.nodes.length)*(g===anchor ? .46 : 1)};
+    });
+    // Intersect the time intervals of overlap along all axes. Even a single
+    // pointer jump across an entire field must encounter its near side first.
+    function contact(a,b,dx,dy){
+        let enter=-Infinity,exit=Infinity,closest=-Infinity,hit,normal;
+        for(let i=0;i<axes.length;i++){
+            const [u,v]=axes[i],speed=u*dx+v*dy;
+            const [l,r]=a.ranges[i],[lo,hi]=b.ranges[i];
+            const left=lo-r,right=l-hi;
+            if(left>closest){closest=left;normal=[u,v];}
+            if(right>closest){closest=right;normal=[-u,-v];}
+            if(Math.abs(speed)<1e-7){
+                if(left>0||right>0)return;
+                continue;
+            }
+            const start=(speed>0?left:-right)/speed;
+            if(start>enter){enter=start;hit=speed>0?[u,v]:[-u,-v];}
+            exit=Math.min(exit,(speed>0?-right:left)/speed);
+            if(enter>exit||enter>=1||exit<=0)return;
+        }
+        // Pre-existing overlap may shrink freely. Never move bodies merely
+        // because a saved layout started with touching boundaries.
+        const [x,y]=closest<=0?normal:hit;
+        const depth=(x*dx+y*dy)*(1-Math.max(0,enter));
+        if(depth>.01)return {x:x*depth,y:y*depth};
+    }
+    return (dx,dy)=>{
+        const shifts=new Map([[anchor,{dx,dy}]]);
+        const zero={dx:0,dy:0};
+        for(let pass=0;pass<18;pass++){
+            let changed=false;
+            for(const a of bodies){
+                const p=shifts.get(a.g);
+                if(!p)continue;
+                for(const b of bodies){
+                    if(a===b||b.g.index<a.g.index&&shifts.has(b.g))continue;
+                    const q=shifts.get(b.g)??zero;
+                    const push=contact(a,b,p.dx-q.dx,p.dy-q.dy);
+                    if(!push)continue;
+                    const k=b.weight/(a.weight+b.weight);
+                    p.dx-=k*push.x;p.dy-=k*push.y;
+                    shifts.set(b.g,{dx:q.dx+(1-k)*push.x,dy:q.dy+(1-k)*push.y});
+                    changed=true;
+                }
+            }
+            if(!changed)break;
+        }
+        return shifts;
+    };
+}
+
+export function fieldMotion(model,world,anchor,z,updateEdge,rigid,preview){
     const groups=[...model.zones.values()];
+    const solve=fieldPressure(groups,anchor,z);
     const layers=groups.map(()=>[]);
-    for(const el of world.querySelectorAll('[data-zone]')){
+    if(!preview)for(const el of world.querySelectorAll('[data-zone]')){
         layers[el.dataset.zone].push({el,unit:el.closest('.tints')?z:1});
     }
     const headings=groups.map(()=>null);
@@ -102,7 +165,7 @@ export function fieldMotion(model,world,anchor,z,updateEdge,rigid){
     const currents=[...world.querySelectorAll('.current')].map((el,i)=>({
         ...model.channels[i],el,neck:el.querySelector('defs path'),gradient:el.querySelector('linearGradient'),arrow:el.querySelector('.drift')
     }));
-    const bridges=model.edges.filter(e=>e.a.zone!==e.b.zone);
+    const bridges=preview?[]:model.edges.filter(e=>e.a.zone!==e.b.zone);
     const pose=new Map(),close=new Set();
     for(const {a,b} of currents){
         if(a===anchor)close.add(b);
@@ -112,9 +175,11 @@ export function fieldMotion(model,world,anchor,z,updateEdge,rigid){
         const p=pose.get(n.zone),x=n.x*z,y=n.y*z;
         return p?[p.a*x+p.b*y+p.tx,p.b*x+p.c*y+p.ty]:[x,y];
     };
-    let dx=0,dy=0,tailX=0,tailY=0,last=0,raf,done,released;
+    let x=0,y=0,solution,tailX=0,tailY=0,last=0,raf,done,released;
     function paint(now){
         raf=0;
+        solution??=solve(x,y);
+        const {dx,dy}=solution.get(anchor);
         const decay=Math.exp(-Math.min(70,now-last||16)/82);
         last=now;
         const fade=done?Math.max(0,1-(now-released)/210)**2:1;
@@ -122,19 +187,29 @@ export function fieldMotion(model,world,anchor,z,updateEdge,rigid){
         if(rigid){tailX=dx;tailY=dy;}
         const vx=dx-tailX,vy=dy-tailY,speed=Math.hypot(vx,vy);
         const pull=Math.min(1,Math.hypot(dx,dy)/55)*fade;
-        const active=deformation(anchor,dx,dy,vx,vy,Math.min(.16,speed/(anchor.r+80)*.6)*fade);
+        const pressure=Math.hypot(x-dx,y-dy);
+        const squash=rigid?0:Math.min(.075,pressure/(anchor.r+80)*.45)*fade;
+        const active=pressure?deformation(anchor,dx,dy,x-dx,y-dy,-squash):
+            deformation(anchor,dx,dy,vx,vy,Math.min(.085,speed/(anchor.r+80)*.6)*fade);
         const changed=new Set(pose.keys());
         pose.clear();pose.set(anchor,active);
-        if(!rigid)for(const g of groups){
+        for(const g of groups){
             if(g===anchor)continue;
+            const offset=solution.get(g);
+            if(offset){
+                pose.set(g,deformation(g,offset.dx,offset.dy,offset.dx,offset.dy,-squash*.75));
+                continue;
+            }
+            if(rigid)continue;
             const x=active.x-g.x,y=active.y-g.y,d=Math.hypot(x,y)||1;
             const gap=d-anchor.r-g.r;
             const reach=close.has(g)?145:84;
             if(gap>=reach)continue;
             const influence=pull*(1-Math.max(0,gap)/reach)**2;
-            const shift=influence*Math.max(-11,Math.min(close.has(g)?10:6,(gap+6)*.45));
-            pose.set(g,deformation(g,x/d*shift,y/d*shift,x,y,influence*.085));
+            const shift=influence*Math.max(0,Math.min(close.has(g)?8:4,gap*.18));
+            pose.set(g,deformation(g,x/d*shift,y/d*shift,x,y,Math.min(influence*.055,shift/g.r)));
         }
+        preview?.(pose);
         for(const g of pose.keys())changed.add(g);
         for(const g of changed){
             const p=pose.get(g);
@@ -161,7 +236,11 @@ export function fieldMotion(model,world,anchor,z,updateEdge,rigid){
     }
     headings[anchor.index]?.classList.add('moving');
     return {
-        move(x,y){dx=x;dy=y;if(!raf)raf=requestAnimationFrame(paint);},
+        move(u,v){
+            if(u!==x||v!==y){x=u;y=v;solution=null;}
+            if(!raf)raf=requestAnimationFrame(paint);
+        },
+        offsets(){return solution??=solve(x,y);},
         release(finish){
             if(rigid)return finish();
             released=performance.now();done=finish;

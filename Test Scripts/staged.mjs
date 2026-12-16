@@ -41,14 +41,25 @@ try {
     }
     for(const file of ['/','/app.mjs','/katex.min.js','/markdown.js','/diff.mjs','/brand.ico','/settings/updates']) assert((await fetch(origin+file)).ok,file);
     const version=readFileSync(join(stage,'App/version.txt'),'utf8').trim();
-    if(!/^0\.4\.[0-3]$/.test(version)){
+    const bundled=!/^0\.4\.[0-7]$/.test(version);
+    if(bundled){
+        const script=await fetch(origin+'/app.mjs');
+        const etag=script.headers.get('etag');
+        assert(etag&&etag.includes(version));
+        const client=await script.text();
+        for(const key of ['sky-field','data-grip','field-headings','/diff.mjs','/katex.min.js'])
+            assert(client.includes(key),'Missing in the production bundle: '+key);
+        assert.equal((await fetch(origin+'/app.mjs',{headers:{'if-none-match':etag}})).status,304);
+        assert.equal((await fetch(origin+'/app.mjs',{headers:{'if-none-match':'"old"'}})).status,200);
+        assert.equal(session.headers.get('cache-control'),'no-store');
+    }else if(!/^0\.4\.[0-3]$/.test(version)){
         const latex=await fetch(origin+'/latex.mjs');
         assert(latex.ok && (await latex.text()).includes('export function attachLatex('),'LaTeX module unavailable');
     }
     const removals=!/^0\.4\.[0-4]$/.test(version);
-    if(removals)for(const path of ['/branches.mjs','/selection.mjs'])assert((await fetch(origin+path)).ok,path);
+    if(removals&&!bundled)for(const path of ['/branches.mjs','/selection.mjs'])assert((await fetch(origin+path)).ok,path);
     const tagReview=!/^0\.4\.[0-6]$/.test(version);
-    if(tagReview)for(const path of ['/currents.mjs','/field-view.mjs'])assert((await fetch(origin+path)).ok,path);
+    if(tagReview&&!bundled)for(const path of ['/currents.mjs','/field-view.mjs'])assert((await fetch(origin+path)).ok,path);
     const maps=await api('maps');
     mapId=maps.active;
     if(process.argv.includes('--relocate')||process.argv.includes('--verify-storage')){
@@ -67,6 +78,15 @@ try {
     assert.equal((await api('graph')).edges.length,1);
     assert.equal((await api('read',{id:'child'})).markdown,'Note child');
     assert.equal((await api('search',{field:'Physics',fieldScope:'secondary'})).items.length,2);
+    let before,queue;
+    if(bundled){
+        before=await api('graph',{ifView:null,id:'base'});
+        assert(before.view);
+        const focus=await api('graph',{ifView:before.view,id:'child'});
+        assert.equal(focus.unchanged,before.view);
+        assert(!focus.nodes&&!focus.edges);
+        queue=await api('pendingCount');
+    }
     const cli=spawn(node,[entry,'--map',mapId,'read','base'],{windowsHide:true});
     let output='';cli.stdout.on('data',chunk=>output+=chunk);await once(cli,'exit');
     assert.equal(JSON.parse(output).title,'base');
@@ -100,6 +120,14 @@ try {
     assert.equal(mapping.tools.length,tagReview?17:removals?16:15);
     assert.equal(JSON.parse(bound.content[0].text).matched,true);
     assert.equal(JSON.parse(created.content[0].text).status,'pending');
+    if(bundled){
+        const after=await api('graph',{ifView:before.view,id:'child'});
+        assert(after.view&&after.view!==before.view);
+        assert.equal(after.nodes.length,2);
+        assert.equal(after.edges.length,1);
+        assert((await api('pendingCount')).total>queue.total);
+        console.log('Graph reuse, change detection and pending isolation passed');
+    }
     if(batchReview){
         assert.equal(JSON.parse(childResult.content[0].text).status,'pending');
         if(tagReview){
@@ -129,7 +157,7 @@ try {
     assert.equal(upload.result?.nodes.length,2,upload.error);
     console.log('Staged executable, closed SQLite map, CLI,',mapping.tools.length,'MCP tools, pending writes and assets verified');
     if(process.argv.includes('--relocate')||process.argv.includes('--verify-storage')){
-        for(const file of ['/settings/maps','/storage.mjs','/artwork.mjs'])assert((await fetch(origin+file)).ok,file);
+        for(const file of bundled?['/settings/maps']:['/settings/maps','/storage.mjs','/artwork.mjs'])assert((await fetch(origin+file)).ok,file);
         const parent=join(stage,'Map data');
         const check=async()=>{
             const state=await api('mapStorage');

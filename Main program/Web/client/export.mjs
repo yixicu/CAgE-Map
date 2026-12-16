@@ -17,17 +17,19 @@ function snapshot(board,w,h) {
         copy.style.transform='';
     }
     const elements=copy.querySelectorAll('*');
-    const keys=['opacity','visibility','fill','stroke','stroke-width','stroke-dasharray','vector-effect',
+    const keys=['opacity','visibility','fill','fill-opacity','stroke','stroke-opacity','stroke-width','stroke-dasharray','vector-effect',
         'stroke-linecap','stroke-linejoin','font-family','font-size','font-weight','text-anchor','dominant-baseline','paint-order'];
     board.querySelectorAll('*').forEach((source,i)=>{
         const node=elements[i];
         node.removeAttribute('tabindex');
+        if(source.localName==='stop')node.style.stopColor=getComputedStyle(source).stopColor;
         if (!source.matches('g,text,circle,rect,path,ellipse')) return;
         const style=getComputedStyle(source);
+        if(style.display==='none')node.setAttribute('display','none');
         if(source.matches('.caption')&&style.transform!=='none')node.setAttribute('transform',style.transform);
         for (const key of keys) {
             if(key==='vector-effect'&&style.vectorEffect!=='non-scaling-stroke')continue;
-            if (key==='opacity'&&style.opacity==='1') continue;
+            if (key.endsWith('opacity')&&style.getPropertyValue(key)==='1') continue;
             if (key==='visibility'&&style.visibility==='visible') continue;
             if (key.startsWith('stroke-')&&style.stroke==='none') continue;
             if (key.startsWith('font-')&&source.localName!=='text') continue;
@@ -35,6 +37,8 @@ function snapshot(board,w,h) {
         }
     });
     copy.querySelectorAll('.hit,.target,.grip,.draft-link,.signal-mark,.area-outline,.pick-ring').forEach(el=>el.remove());
+    copy.removeAttribute('style');
+    copy.setAttribute('viewBox',[0,0,w,h].join(' '));
     copy.setAttribute('width',w);
     copy.setAttribute('height',h);
     const background=document.createElementNS(board.namespaceURI,'rect');
@@ -48,7 +52,7 @@ function snapshot(board,w,h) {
 export async function exportCanvas(png) {
     const board=document.querySelector('#network .board');
     if (!board) throw Error(L('Empty canvas','当前画布为空'));
-    const {width:w,height:h}=board.viewBox.baseVal;
+    const {clientWidth:w,clientHeight:h}=board.parentElement;
     const svg=snapshot(board,w,h);
     if (!png) return download('CAgE-Map.svg',svg);
     const image=new Image();

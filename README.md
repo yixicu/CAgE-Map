@@ -33,7 +33,8 @@ Windows installers currently lack an Authenticode signature. To verify a downloa
 | Write a note | Choose **New**, enter a title and body, then set a type, a primary field and any secondary fields. Add a link for each premise or related result. |
 | Write a formula | Use **∑** in the Markdown editor, then type a command or a short name such as `rho`. See [Writing formulas](#writing-formulas). |
 | Explore | Press `Ctrl+K` to search. Right-click a node, a link or the canvas for actions. Hover over a node or group, or focus it with the keyboard, to scroll a long label. Use separate tabs to compare views. |
-| View a large map | In **Neighborhood**, switch from **Nearby** (up to 50 nodes) to **All nodes**. Point at the part you want to inspect and scroll to zoom. Click a node to dim unrelated points. |
+| View a large map | In **Neighborhood**, switch from **Nearby** (up to 50 nodes) to **All nodes**. Point at the part you want to inspect and scroll to zoom. Click a node to dim unrelated points. Click empty space to clear the selection. |
+| Move the camera | Drag empty space with the left button to pan, the right button to orbit, or both buttons to roll. The gestures work in **Plane**, **Sphere** and **Strata**. |
 | Arrange the graph | Choose **Branches** to follow prerequisites outward, **Field** for wider gaps between fields, or **Layers** for a step-by-step view. Adjust spacing and repulsion in **Settings → Graph**. |
 | Move a group | In the graph toolbar, choose **Select and move**. Press `B` for a box or `L` for a lasso, then drag inside the selection. Use arrow keys to nudge, `Ctrl+Z` to undo the last move while the tool is open, and `Esc` to exit. |
 | Move a field | Zoom out in **Branches** until field names appear. Drag a name to move the field, or hold `Ctrl` and drag one of its nodes. Press `Ctrl+Z` to undo the move. |
@@ -44,7 +45,9 @@ Windows installers currently lack an Authenticode signature. To verify a downloa
 
 In **Branches**, a premise with one link can sit near the result it supports. Multiple premises help determine where their branches meet. Background colors follow the primary fields. Changing the layout leaves the underlying relationships, observation scales and suggestions intact.
 
-On large maps, arrows between fields summarize the direction from shared prerequisites toward applications. A band appears only when several links support the direction. The underlying links keep their original arrows. Dragging a field changes its position without adding evidence to the graph.
+On large maps, arrows between fields summarize the direction from shared prerequisites toward applications. A band appears only when several links support the direction. The underlying links keep their original arrows. Dragging a field nudges neighboring fields aside. This only changes their positions.
+
+For a close view, zoom in on a node in **Plane** and tilt the camera toward the horizon. Nearby nodes and their links sit at different heights. Distant nodes fade into the background. The height is a visual cue and does not change the knowledge model.
 
 Choose **Fit view** to see long branches or **Center on selection** to follow a node. Saved manual positions take priority after an update. To discard them for the current layout, choose **View & filters → Restore automatic layout**.
 

@@ -6,10 +6,36 @@ globalThis.localStorage={getItem:()=>null};
 globalThis.matchMedia=()=>({addEventListener(){}});
 globalThis.document={documentElement:{dataset:{},style:{setProperty(){}},classList:{toggle(){}},toggleAttribute(){}}};
 const {scene,place,fieldKey}=await import('../Main program/Web/client/layout.mjs');
-const {deformation}=await import('../Main program/Web/client/field-view.mjs');
+const {deformation,fieldPressure}=await import('../Main program/Web/client/field-view.mjs');
 const {config}=await import('../Main program/Web/client/preferences.mjs');
 const {field}=await import('../Main program/Web/client/icons.mjs');
 const {labelSpace}=await import('../Main program/Web/client/graph.mjs');
+
+function block(index,x,y=0){
+    return {index,nodes:Array.from({length:121},(_,i)=>({x:x+(i%11-5)*8,y:y+(Math.floor(i/11)-5)*4}))};
+}
+test('Field pressure catches a one-frame crossing, propagates to neighbours and leaves free motion exact',()=>{
+    const a=block(0,0),b=block(1,110),c=block(2,210),d=block(3,-110);
+    const solve=fieldPressure([a,b,c,d],a,1);
+    assert.deepEqual([...solve(12,4)],[[a,{dx:12,dy:4}]]);
+    for(const x of [37,140,520,1340]){
+        const s=solve(x,0),dx=g=>s.get(g)?.dx||0;
+        assert(dx(b)>0&&dx(a)<x&&!s.has(d));
+        assert(110+dx(b)-dx(a)>85.9);
+        assert(100+dx(c)-dx(b)>85.9);
+        if(x>140)assert(dx(c)>0);
+    }
+    assert(solve(-320,0).get(d).dx<0);
+    assert.deepEqual([...solve(0,0)],[[a,{dx:0,dy:0}]]);
+});
+test('Thin fields may slide past each other, ignoring a lone outlier. Overlap may decrease',()=>{
+    const a=block(0,0),b=block(1,110,60);
+    a.nodes.push({x:85,y:60});
+    assert.equal(fieldPressure([a,b],a,1)(260,0).size,1);
+    const c=block(1,70),solve=fieldPressure([a,c],a,1);
+    assert.equal(solve(-8,0).size,1);
+    assert(Math.abs(solve(50,0).get(a).dx-solve(50,0).get(c).dx)<.01);
+});
 
 test('The label grid preserves exact collision and priority decisions across cell boundaries',()=>{
     const reserve=labelSpace(),shown=[];

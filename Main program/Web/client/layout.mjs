@@ -274,19 +274,9 @@ export function place(data,model,settings,names,tint,tab,pinKey,pins,w,h) {
             const p=points.get(n.id)??{u:.5+(n.x/width-.5)*k,v:.5+(n.y/height-.5)*k};
             fresh.push(p);
         }
-        if (pinKey.endsWith(':sphere')&&!points.size) onSphere(fresh);
-        else if (pinKey.endsWith(':sphere')) {
-            // Fill the largest remaining angular gaps without shifting existing anchors.
-            const slots=Array.from({length:384},(_,i)=>({u:i/384,v:(i*37%384)/384}));
-            onSphere(slots);
-            const occupied=seed.nodes.map(n=>points.get(n.id)?.unit).filter(Boolean);
-            const nearest=slots.map(()=>-1);
-            const add=v=>slots.forEach(({unit:[a,b,c]},i)=>nearest[i]=Math.max(nearest[i],a*v[0]+b*v[1]+c*v[2]));
-            occupied.forEach(add);
-            for (const p of fresh) if (!p.unit) {
-                p.unit=slots[nearest.indexOf(Math.min(...nearest))].unit;
-                add(p.unit);
-            }
+        if (pinKey.endsWith(':sphere')) {
+            const occupied=seed.nodes.map(n=>pins[n.id]?.length===3&&points.has(n.id)?pins[n.id]:points.get(n.id)?.unit).filter(Boolean);
+            onSphere(fresh.filter(p=>!p.unit),occupied);
         }
         seed.nodes.forEach((n,i)=>points.set(n.id,fresh[i]));
         for (const e of seed.edges) bends.set(e.id,e.bend);

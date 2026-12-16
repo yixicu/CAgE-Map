@@ -22,8 +22,12 @@ copy(join(work,'version.txt'),'version.txt');
 copy(join(here,'runtime.mjs'),'Web/runtime.mjs');
 for(const name of ['server.mjs','kg.mjs','catalog.mjs','map-worker.mjs','maps.mjs','map-storage.mjs'])
     copy(join(src,name),'Web/'+name);
-for(const name of readdirSync(join(src,'client'))) if(/^(?:[\w-]+\.mjs|map\.css|index\.html)$/.test(name))
-    copy(join(src,'client',name),'Web/client/'+name);
+for(const name of ['index.html','map.css'])copy(join(src,'client',name),'Web/client/'+name);
+// Serve a single entry module in the installed build. Keep the review
+// diff library, Markdown and KaTeX separate until their first use.
+await build({entryPoints:[join(src,'client/app.mjs')],bundle:true,platform:'browser',
+    target:'es2022',format:'esm',minify:true,external:['/diff.mjs'],
+    outfile:join(app,'Web/client/app.mjs'),legalComments:'eof'});
 const katex='katex/dist/';
 for(const name of [katex+'katex.min.js',katex+'katex.min.css','markdown-it/dist/markdown-it.min.js',
         ...readdirSync(join(modules,katex,'fonts')).filter(n=>n.endsWith('.woff2')).map(n=>katex+'fonts/'+n)])

@@ -92,26 +92,39 @@ main { flex:1; min-width:0; display:flex; flex-direction:column }
 #network { position:absolute; inset:48px 0; touch-action:none; user-select:none; cursor:grab }
 #network:active { cursor:grabbing }
 #network>.empty { position:absolute; top:40%; width:100%; color:#e9ecff }
-.board { height:100%; width:100%; overflow:visible; display:block }
-.regions { pointer-events:none }
+.board { height:100%; width:100%; overflow:visible; display:block; transform-origin:0 0 }
+.regions,.sky { pointer-events:none }
+.sky-field { font:600 12px var(--map-font); letter-spacing:1.6px; opacity:.82 }
+.world.stargazing .tints { opacity:var(--fade,0) }
+.light-canvas .world.stargazing .tints { opacity:calc(.65 * var(--fade,0)) }
+.stargazing .point:not(.chosen) .caption { transform:scale(var(--caption-scale,1)) }
+.stargazing .point.remote:not(.contact,.resting,.peer,:focus) { opacity:.65 }
+.stargazing .point.remote .dot { stroke-width:.6px }
+.stargazing .point.remote .caption { display:none }
+.world.stargazing .arc.distant:not(.direct,.on-route,.near,.hover-link,:focus-visible) { opacity:calc(var(--edge-opacity)*.12) }
+.world.stargazing .arc.distant:not(.direct,.on-route,.near,.hover-link,:focus-visible) .arrows { visibility:hidden }
+.stargazing .ground-shadow { opacity:.48 }
 .currents,.field-headings { pointer-events:none }
 .field-grip { pointer-events:all; cursor:grab; outline:none }
 .field-grip rect { fill:transparent; stroke:transparent }
 .field-grip:is(:hover,:focus-visible,.moving) rect { fill:var(--canvas); stroke:var(--tone); fill-opacity:.85 }
 #network:is(.selecting,.panning) .field-grip { pointer-events:none }
 #network.carrying { cursor:grabbing }
-#network.carrying .front-points>[data-zone] { will-change:transform }
-.currents { opacity:calc(var(--edge-opacity)*3) }
+/* Applying opacity to the whole SVG group forces an extra map-sized surface
+   on every pan. Fade only the painted shapes and their arrows. */
+.currents { --flow-alpha:clamp(0,calc(var(--edge-opacity)*3),1); pointer-events:none }
+.current defs path { fill-opacity:var(--flow-alpha) }
+.current .drift { stroke-opacity:var(--flow-alpha) }
 .drift { fill:none; stroke:#effaff; stroke-width:2.2; stroke-linejoin:round; stroke-linecap:round }
 .light-canvas .drift { stroke:#232c41 }
 .field-title { fill:color-mix(in srgb,var(--tone) 35%,white); font:650 13px var(--map-font);
     text-anchor:middle; dominant-baseline:middle; paint-order:stroke; stroke:var(--canvas); stroke-width:5px; stroke-linejoin:round }
 .light-canvas .field-title { fill:color-mix(in srgb,var(--tone) 30%,#10192c) }
 .world.selected .field-headings { opacity:.6 }
-.world.selected .currents { opacity:var(--edge-opacity) }
+.world.selected .currents { --flow-alpha:var(--edge-opacity) }
 .world.summarized .point.crowded.resting .caption { visibility:hidden }
 .board.dense .world.summarized .arc:not(.direct,.near,.hover-link,:focus-visible) .arrows { visibility:hidden }
-.summarized .geometry .arc :is(.stroke,.hit) { vector-effect:non-scaling-stroke }
+.summarized .geometry[transform] .arc :is(.stroke,.hit) { vector-effect:non-scaling-stroke }
 .arc,.arc:focus,.point:focus,a:focus:not(:focus-visible) { outline:none }
 .arc { cursor:pointer; opacity:var(--edge-opacity); transition:opacity .12s }
 .world.selected .arc:not(.direct) { opacity:calc(var(--edge-opacity)*.73) }
@@ -171,10 +184,22 @@ main { flex:1; min-width:0; display:flex; flex-direction:column }
 .label-bg { fill:#202b42; stroke:var(--tone); stroke-width:1 }
 .point.chosen .caption { font-size:14px; font-weight:600; fill:white; stroke:none }
 .point.crowded:not(.resting,:focus) .caption { visibility:hidden }
-.board.dense { transform-origin:0 0; will-change:transform }
+.board.dense { position:absolute; overflow:hidden; will-change:transform; cursor:grab }
+#network.panning .board.dense { cursor:move }
+#network.selecting .board.dense { cursor:crosshair }
+.motion-layer,.motion-grid { position:absolute; left:0; width:100%; pointer-events:none; will-change:transform }
+.motion-layer { top:-48px; height:calc(100% + 96px) }
+.motion-grid { top:0; height:100%; overflow:visible }
+.board.navigating:not(.plane) { opacity:0 }
+.board.navigating.plane :is(.sky,.geometry,.tints,.stems,.guides) { transform:scale(0) }
+.dense.sphere .world .point.rear:not(:hover,:focus,.on-route,.menu-open) { opacity:.12 }
 .dense .arc { transition:none }
 .dense .point:not(.chosen,.raised) .caption { transform:scale(var(--caption-scale)) }
-.dense .arc .hit { stroke-width:7 }
+.dense .arc .hit { stroke-width:7; stroke:none }
+.dense .point .target { fill:none; pointer-events:all }
+.dense .point circle { transition:none }
+.dense .point:not(.chosen,.contact,.drop,.on-route,.peer,.raised,:hover,:focus) .ring,
+.dense .point.crowded:not(.resting,:focus) .caption { display:none }
 .dense .overview .arc.bridge:not(.unknown,.pending) .arrows { visibility:visible }
 .dense .arc:not(.near,.direct,.on-route,.hover-link) .stroke { stroke-width:1px }
 .dense .point.crowded.resting .caption { stroke-width:4px }
@@ -215,7 +240,8 @@ button.minimap:hover { background:#142036 }
 .pick-ring { stroke-dasharray:3 2; stroke-width:2 }
 .light-canvas :is(.area-outline,.pick-ring) { stroke:#2166b5 }
 .light-canvas .area-outline { fill:#548fec26 }
-#network.chord,#network.chord * { cursor:grabbing }
+#network.chord { cursor:ew-resize }
+#network.orbit { cursor:grabbing }
 /* Transient review marks move with the points. No extra edge in either view. */
 .signal-mark { fill:none; stroke-width:2.3; pointer-events:none }
 .signal-source { stroke:#81ede7; stroke-dasharray:23 2; stroke-dashoffset:1 }
@@ -820,9 +846,14 @@ button.toggle[aria-checked=true]:not(:disabled):hover { background:var(--solid) 
 #network:focus-visible { outline:1px solid var(--brand); outline-offset:-2px }
 .guides { fill:none; stroke:#d3e2ff22; stroke-width:1 }
 .guides .disc { fill:#263d6036; stroke:#c8ddff66; stroke-width:1.4px }
-.guides text { fill:#d4e5fd; font-size:12px; font-weight:650; stroke:none }
+.guides text { fill:#d4e5fd; font-size:var(--deck-label,12px); font-weight:650; stroke:none }
 .guides .deck { fill:#849ad410; stroke:#bcd8ff4f; stroke-dasharray:5 5 }
-.guides .deck.upper { fill:#96cef30b; stroke:#bde1ff66 }
+.guides .deck.upper { fill:#96cef312; stroke:#bde1ff80; stroke-dasharray:9 4 }
+.ground-shadow,.depth-veil { pointer-events:none }
+.light-canvas .ground-shadow { opacity:.57 }
+.raised .depth-veil { opacity:.88 }
+.strata .world.selected .depth-veil { opacity:.42 }
+.strata .point.contact .depth-veil { opacity:.2 }
 .light-canvas .guides { stroke:#33456c20 }
 .light-canvas .guides .disc,.light-canvas .guides .deck { fill:#839ee210; stroke:#546e985e }
 .light-canvas .guides text { fill:#5c6a87 }

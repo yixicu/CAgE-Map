@@ -1,0 +1,65 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {fixture} from './layout-fixture.mjs';
+globalThis.localStorage={getItem:()=>null};
+globalThis.matchMedia=()=>({addEventListener(){}});
+globalThis.document={documentElement:{dataset:{},style:{setProperty(){}},classList:{toggle(){}},toggleAttribute(){}}};
+const {scene,place,tidyDrop}=await import('../Main program/Web/client/layout.mjs');
+const settings={mode:'network',surface:'plane',depth:0,hidden:[],omit:[],focus:'0',allNodes:false};
+const tint=n=>n.facets.field[0];
+test('A drop corrects only a collision, stays local and prefers the outward side of a prerequisite',()=>{
+    const m=show({...fixture(2,1,1),round:0,destinationRound:0});
+    const [source,n]=m.nodes;
+    Object.assign(source,{u:.7,v:.5,r:9});
+    Object.assign(n,{u:.83,v:.5,r:9});
+    assert.deepEqual(tidyDrop(m,n,900,600,80),[0,0]);
+    n.u=source.u;
+    const [x,y]=tidyDrop(m,n,900,600,80);
+    assert(x>0);
+    assert(Math.hypot(x,y)>=18&&Math.hypot(x,y)<=28);
+    assert.deepEqual(tidyDrop(m,n,900,600,80),[x,y]);
+    assert(Math.hypot(...tidyDrop(m,n,900,600,10))<=4.51);
+    assert.deepEqual([source.u,source.v],[.7,.5]);
+});
+function show(data,options={}) {
+    return scene(data,{...settings,...options},null,tint);
+}
+test('Local selection uses hop, primary and shared fields, then distinct mutual friends',()=>{
+    const data={...fixture(94,93,1),round:0,destinationRound:0};
+    for(const n of data.nodes.slice(1))n.facets.field=['other'];
+    data.nodes[93].facets.field=['F0'];
+    data.nodes[92].facets.secondaryFields=['F0'];
+    let m=show(data);
+    assert.equal(m.nodes.length,50);
+    assert.deepEqual(m.nodes.slice(0,3).map(n=>n.id),['0','93','92']);
+    data.edges.splice(3);
+    const link=(a,b)=>data.edges.push({id:'l'+data.edges.length,subject:String(a),object:String(b),verdict:'met'});
+    for(let i=4;i<=93;i++)link(1,i);
+    link(2,91);link(2,91);link(2,91);link(2,90);link(3,90);
+    m=show(data);
+    assert.deepEqual(m.nodes.slice(4,8).map(n=>n.id),['93','92','90','91']);
+    assert.equal(show(data,{depth:1}).nodes.length,4);
+    assert.equal(show(data,{depth:2}).nodes.length,50);
+    const ids=m.nodes.map(n=>n.id);
+    data.edges.reverse();
+    assert.deepEqual(show(data).nodes.map(n=>n.id),ids);
+    const route={ids:['0','1','89'],edgeIds:[]};
+    assert(show(data,{route}).nodes.some(n=>n.id==='89'));
+});
+test('Whole map includes disconnected vertices and parallel edges, including beyond 1200',()=>{
+    const data={...fixture(1503,4,9),total:1503,round:0,destinationRound:0};
+    data.edges.pop();
+    data.edges.push({...data.edges[1],id:'duplicate'});
+    const opts={...settings,allNodes:true};
+    const m=show(data,opts);
+    assert.equal(m.nodes.length,1503);
+    assert.equal(m.edges.length,data.edges.length);
+    const tab={};
+    place(data,m,opts,null,tint,tab,'all',{},1200,800);
+    assert(m.nodes.every(n=>Number.isFinite(n.u)&&Number.isFinite(n.v)));
+    const selected=show(data,{...opts,focus:'1502'});
+    place(data,selected,{...opts,focus:'1502'},null,tint,tab,'all',{},1200,800);
+    const refs=new Map(m.nodes.map(n=>[n.id,[n.u,n.v]]));
+    for(const n of selected.nodes)assert.deepEqual([n.u,n.v],refs.get(n.id));
+    assert.equal(show(data,{...opts,omit:['1502']}).nodes.length,1502);
+});

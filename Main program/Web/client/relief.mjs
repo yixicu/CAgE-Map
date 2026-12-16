@@ -99,7 +99,9 @@ export function addRelief(model,view,color,names,tint) {
         const push=.35*(1-d)/d;
         a.u+=x*push; b.u-=x*push; a.v+=y*push; b.v-=y*push;
     }
-    for(const p of places){
+    for(const [i,p] of places.entries()){
+        p.stemIndex=i;
+        for(const n of p.base)(n.above??=[]).push(p);
         p.offsetU=p.u-p.average('u');
         p.offsetV=p.v-p.average('v');
     }

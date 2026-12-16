@@ -29,6 +29,15 @@ pwsh -NoProfile -File '.\Main program\Packaging\Build.ps1' -Local
 
 `-Local` 输出本地自测安装器到 `Dependencies/Distribution`，不需要发行私钥。发行版软件的验证公钥固定在 `Packaging/release-key.xml`。正式构建由持有已配对私钥的维护者运行，不带 `-Local`。将账号令牌、签名私钥或个人图库放进源码会泄露信息。
 
+安装版将界面代码合并成一个入口模块，按需加载 Markdown、KaTeX 和审阅差异组件。调试版保留分模块源码。安装版使用版本号校验浏览器里的静态资源，更新发布必须递增版本号。会话、正文和 API 响应禁用 HTTP 缓存。
+
+可用以下命令在仓库根目录单独检查布局、几何、公式与大图交互逻辑，命令只依赖本机 Node。
+
+```powershell
+node --test "Test Scripts/*.test.mjs"
+node "Test Scripts/geometry.mjs"
+```
+
 ## 发行验证
 
 本地新包可以先做一次跨版本测试。将上一个已签名版本的安装包、校验文件和清单放在 `Installer`，完成上面的 `-Local` 构建后运行 `pwsh -NoProfile -File '.\Test Scripts\installer.ps1' -LocalUpgrade`。测试会在独立临时目录安装旧版、建立两张图并写入待审提案，随后升级到本地新包，复查数据，验证自定义存储位置、重启、迁回默认目录和卸载保留数据。

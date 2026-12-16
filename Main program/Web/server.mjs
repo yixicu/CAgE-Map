@@ -38,6 +38,7 @@ if (installed) {
     process.env.NODE_ENV=process.env.TRILIUM_ENV='production';
 }
 process.chdir(app);
+const assetsVersion=installed?readFileSync(join(root,'App/version.txt'),'utf8').trim():null;
 let dispatch;
 dispatch=await openMaps(tr);
 for (const [name,key] of desktop?[['agent',agent]]:[['agent',agent],['browser',browser]]) {
@@ -52,7 +53,7 @@ function asset(path) {
     if (path==='/markdown.js') return join(modules,'markdown-it/dist/markdown-it.min.js');
     if (/^\/(?:katex\.min\.(?:css|js)|fonts\/KaTeX_[\w-]+\.woff2?)$/.test(path)) return join(modules,'katex/dist',path.slice(1));
     if (path==='/'||/^\/settings(?:\/(?:appearance|graph|editor|vocabulary|maps|updates))?$/.test(path)) return join(import.meta.dirname,'client/index.html');
-    if (/^\/(?:app\.mjs|outline\.mjs|transfer\.mjs|storage\.mjs|artwork\.mjs|review\.mjs|settings\.mjs|choices\.mjs|preferences\.mjs|export\.mjs|graph\.mjs|space\.mjs|cloud\.mjs|signals\.mjs|selection\.mjs|field-view\.mjs|currents\.mjs|branches\.mjs|layout\.mjs|relief\.mjs|context\.mjs|latex\.mjs|render\.mjs|icons\.mjs|map\.css)$/.test(path))
+    if (/^\/(?:app\.mjs|outline\.mjs|transfer\.mjs|storage\.mjs|artwork\.mjs|review\.mjs|settings\.mjs|choices\.mjs|preferences\.mjs|export\.mjs|graph\.mjs|space\.mjs|disc\.mjs|cloud\.mjs|signals\.mjs|selection\.mjs|motion\.mjs|field-view\.mjs|currents\.mjs|branches\.mjs|layout\.mjs|relief\.mjs|context\.mjs|latex\.mjs|render\.mjs|icons\.mjs|map\.css)$/.test(path))
         return join(import.meta.dirname,'client',path.slice(1));
 }
 async function handle(req,res) {
@@ -74,7 +75,15 @@ async function handle(req,res) {
         if (!file || !existsSync(file)) return reply(404,{error:'Not found'});
         const type={'.mjs':'text/javascript','.js':'text/javascript','.css':'text/css','.ico':'image/x-icon',
             '.html':'text/html','.woff':'font/woff','.woff2':'font/woff2'}[extname(file)];
-        res.writeHead(200,{'Content-Type':type,...(path.startsWith('/fonts/')?{'Cache-Control':'private, max-age=86400'}:{})});
+        // A running installation has immutable assets. Revalidate on reload
+        // so the same local origin cannot reuse modules after an upgrade.
+        if(assetsVersion){
+            res.setHeader('Cache-Control','private, no-cache');
+            const tag='"'+assetsVersion+':'+path.replace(/[^a-zA-Z0-9.]/g,'-')+'"';
+            res.setHeader('ETag',tag);
+            if(req.headers['if-none-match']===tag){res.writeHead(304);return res.end();}
+        }
+        res.writeHead(200,{'Content-Type':type});
         return res.end(readFileSync(file));
     }
     const dbUpload=path==='/database';

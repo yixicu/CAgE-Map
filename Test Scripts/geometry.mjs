@@ -1,10 +1,65 @@
 import assert from 'node:assert/strict';
-import {onSphere,globeDrag,turn,rotate,compose,neutral,inverse,face,geodesic,tween,project,unproject,shapeOf}
+import {onSphere,globeDrag,turn,rotate,compose,neutral,inverse,face,geodesic,tween,project,unproject,shapeOf,
+    cameraBasis,discCamera,discLens,discProject,discGround,discThickness,viewVector,groundDelta,planeHeight,rollAngle,planeTransform}
     from '../Main program/Web/client/space.mjs';
 
 const close=(a,b)=>assert(Math.abs(a-b)<1e-8,`${a} vs ${b}`);
 const same=(a,b)=>a.forEach((v,i)=>close(v,b[i]));
 const dot=(a,b)=>a.reduce((sum,x,i)=>sum+x*b[i],0);
+
+for(const roll of [-2.9,-.7,0,1.6,2.4]){
+    const cam={roll,leanX:.23,leanY:-.36,pitch:1.12,yaw:.8,q:turn(.5,-.3)};
+    const unit=[.23,.91,-.1];
+    same(viewVector(cameraBasis('sphere',cam),unit),rotate(cam.q,unit));
+    for(const surface of ['plane','strata']){
+        const basis=cameraBasis(surface,cam);
+        const p=viewVector(basis,[88,32,19]),q=viewVector(basis,[45,-30,19]);
+        same(groundDelta(basis,p[0]-q[0],p[1]-q[1]),[43,62]);
+        close(dot(p,p),88**2+32**2+19**2);
+        const initial=cameraBasis(surface,{...cam,roll:0,yaw:0,leanX:0,leanY:0});
+        const [x,y]=viewVector(initial,[88,32,0]);
+        const [a,b,c,d]=planeTransform(initial,basis);
+        same([a*x+c*y,b*x+d*y],viewVector(basis,[88,32,0]).slice(0,2));
+    }
+}
+for(const [leanX,leanY] of [[.14,-.29],[-.43,.18],[0,0]]){
+    const legacy={leanX,leanY,roll:.2,yaw:-.09,pitch:1.03};
+    same(cameraBasis('plane',legacy),cameraBasis('plane',discCamera(legacy)));
+}
+for(const yaw of [-1,0,.7,2.8]){
+    const b=cameraBasis('plane',{disc:true,yaw,pitch:1.47,roll:-.45});
+    const [x,y]=viewVector(b,[51,76,0]);
+    same(groundDelta(b,x,y),[51,76]);
+    const a=viewVector(b,[0,0,34]),c=viewVector(b,[0,0,-34]);
+    assert(Math.hypot(a[0]-c[0],a[1]-c[1])>67);
+}
+assert(discThickness(1200,1.5,50)>discThickness(1200,1.5,4000)*6);
+for(const pitch of [0,.5,.89,1.36,1.47])for(const yaw of [-2.7,.3,1.4]){
+    const m=cameraBasis('plane',{disc:true,pitch,yaw,roll:-.37});
+    const lens=discLens(m,1300,700,57,[.3,.81]);
+    for(const x of [-900,-1,360,2800])for(const y of [-1400,-61,0,310])for(const z of [-57,0,53]){
+        const p=discProject({},m,lens,x,y,z);
+        same(discGround(m,lens,p.x,p.y,z),[x,y]);
+        const base=discProject({},m,lens,x,y,0);
+        same([p.x+p.dropX,p.y+p.dropY],[base.x,base.y]);
+        assert(p.perspective>0&&p.perspective<2);
+    }
+}
+close(rollAngle(0,350,800),0);
+assert(rollAngle(150,-120,800)>rollAngle(150,120,800));
+close(rollAngle(40,80,800),-rollAngle(-40,80,800));
+const elevations=Array.from({length:100},(_,i)=>planeHeight('n'+i));
+assert(elevations.every(x=>x>=0&&x<=1)&&new Set(elevations).size>80);
+close(planeHeight('n34'),elevations[34]);
+
+const fixed=Array.from({length:519},(_,i)=>({u:i,v:i%9}));
+const arriving=Array.from({length:1860},(_,i)=>({u:i%12,v:i}));
+onSphere(fixed);
+const units=fixed.map(n=>n.unit),saved=JSON.stringify(units);
+onSphere(arriving,units);
+assert.equal(JSON.stringify(units),saved);
+assert.equal(new Set([...fixed,...arriving].map(n=>String(n.unit))).size,2379);
+for(const {unit} of arriving)assert(units.every(v=>dot(v,unit)<.9999));
 
 for (const count of [1,2,29,160]) {
     const nodes=Array.from({length:count},(_,i)=>({u:Math.sin(i),v:Math.cos(i)}));

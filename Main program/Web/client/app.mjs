@@ -6,7 +6,7 @@ import {transfers} from './transfer.mjs';
 import {outline,extraFields,chooseField,markers,fieldNames} from './outline.mjs';
 import {esc,icon,btn,field,secondary,kind,colors} from './icons.mjs';
 import {download,exportCanvas} from './export.mjs';
-import {markdown} from './render.mjs';
+import {markdown,loadReader} from './render.mjs';
 import {attachLatex} from './latex.mjs';
 import {network} from './graph.mjs';
 import {potentialLinks} from './signals.mjs';
@@ -74,6 +74,9 @@ const isDark=()=>document.documentElement.classList.contains('dark');
 
 const uuid=()=>crypto.randomUUID();
 const map=network($('#network'),{visit,inspect:e=>guard(()=>edgeDialog(e)),choose:groupDialog,connect:linkDialog,
+    deselect(){
+        if(currentId) return guard(()=>select(null,{show:false,snapshot:graph,keepView:true}));
+    },
     focus(id) {
         section='article';
         if (route) prefs.round=prefs.destinationRound=0;
@@ -127,7 +130,7 @@ const lenses=()=>[
     ['strength',L('Link strength','联系强度')],['foundations',L('Shared foundations','共同基础')],['applications',L('Shared applications','共同应用')]
 ];
 function query(id,autoScale=false) {
-    return api('graph',{...options(),id,autoScale,allNodes:prefs.allNodes,relief:prefs.surface==='strata',radius:prefs.radius,round:prefs.round,destinationRound:prefs.destinationRound,lens:prefs.lens});
+    return api('graph',{...options(),ifView:graph?.view??null,id,autoScale,allNodes:prefs.allNodes,relief:prefs.surface==='strata',radius:prefs.radius,round:prefs.round,destinationRound:prefs.destinationRound,lens:prefs.lens});
 }
 function install(data) {
     graph=data;
@@ -136,10 +139,11 @@ function install(data) {
     const fields=[...new Set([...data.nodes.map(field),...vocabulary.field.map(t=>t.value)])];
     const order=['调和分析','数学基础','波动与信号','量子力学','推理示例'];
     fields.sort((a,b)=>(order.includes(a)?order.indexOf(a):99)-(order.includes(b)?order.indexOf(b):99));
-    const known=saved('fieldColors',order);
-    for (const f of fields) if (!known.includes(f)) known.push(f);
-    quiet('fieldColors',known);
-    palette=new Map(fields.map(f=>[f,colors[known.indexOf(f)%colors.length]]));
+    const known=saved('fieldColors',order),positions=new Map(known.map((f,i)=>[f,i]));
+    const initial=known.length;
+    for(const f of fields)if(!positions.has(f)){positions.set(f,known.length);known.push(f);}
+    if(initial!==known.length)quiet('fieldColors',known);
+    palette=new Map(fields.map(f=>[f,colors[positions.get(f)%colors.length]]));
     Object.assign(prefs,{key:library,round:data.round,destinationRound:data.destinationRound});
 }
 function orderedFields() {
@@ -178,7 +182,9 @@ async function loadBranch(button) {
         }
     } finally {button.disabled=false;}
 }
+let renderedVocabulary;
 function paintSide() {
+    renderedVocabulary=vocabulary;
     const top=$('.tree')?.scrollTop??0;
     const opened=saved('opened',[field(names.get(currentId))]);
     const counts=new Map(vocabulary.field.map(t=>[t.value,t]));
@@ -209,6 +215,13 @@ function paintSide() {
         <small>${graph.total} ${L(graph.total===1?'Node':'Nodes',"节点")}</small>${btn('copy',L('Copy map ID','复制图谱 ID')+' · '+catalog.active,'copyMap')}
         ${btn('rotate',L("Refresh library",'刷新知识库'),'refresh')}</div>`;
     $('.tree').scrollTop=top;
+}
+// Keep expanded branches, scroll and any extra pages the reader has loaded.
+function selectInTree(id){
+    const button=id&&sidebar.querySelector('.tree-node[data-id="'+CSS.escape(id)+'"]');
+    if(id&&!button)return paintSide();
+    sidebar.querySelector('.tree-node.on')?.classList.remove('on');
+    if(button)button.classList.add('on');
 }
 function paintTabs() {
     const tab=tabs[active];
@@ -241,7 +254,7 @@ function paintMap(reset) {
     const stacked=prefs.surface==='strata'&&!route;
     const macro=!route&&!!(round||destinationRound);
     const surfaceLabels={plane:L('Plane','平面'),sphere:L('Sphere','球面'),strata:L('Strata','多层')};
-    const hint=surfaceLabels[prefs.surface]+(prefs.surface==='plane'?'':L(' · Drag to rotate · Shift-drag to pan',' · 拖动旋转 · Shift 拖动平移'));
+    const hint=surfaceLabels[prefs.surface]+L(' · Left drag to pan · Right drag to orbit · Both to roll',' · 左拖平移 · 右拖转动 · 双键拖动绕视线旋转');
     const scale=macro?'L'+round+(destinationRound===round?'':' → L'+destinationRound):
         stacked&&graph.companion?'L0 + L'+graph.companion.round:L('Nodes','节点');
     const expanded=!!tabs[active].controls;
@@ -326,6 +339,8 @@ async function paintReader(anchor) {
     paintHeader();
     const el=$('#content'),id=note.id;
     if (section==='article') {
+        await loadReader();
+        if(!el.isConnected||note?.id!==id)return;
         el.innerHTML=`<article>${markdown(note.markdown,names)}</article>
             <footer>${esc(note.id)}　·　v${note.version}　·　${originName[note.origin]}${note.revisionOrigin===note.origin?'':' / '+originName[note.revisionOrigin]+L(" revision",' 修订')}　·　${L("Reviewed","已审核")}</footer>`;
         if (anchor) requestAnimationFrame(()=>{
@@ -400,7 +415,9 @@ async function activateTab(index,closing=false) {
     section=state?.section??'article';
     for (const c of ['hiddenReader','wide','reading']) workspace.classList.toggle(c,state?.panels.includes(c)??false);
     const id=t.ids[t.at];
-    await select(id,{remember:false,reset:!state,show:false});
+    // A cleared tab may still be looking at a particular neighbourhood.
+    const neighborhood=!id&&state?.prefs.focus;
+    await select(id,{remember:false,reset:!state,show:false,neighborhood});
     if (active!==index||t!==tabs[active]) return;
     if (state?.camera) map.restore(state.camera);
     if (state?.scroll&&$('.read-scroll')) $('.read-scroll').scrollTop=state.scroll;
@@ -415,22 +432,29 @@ async function newPage(id=null,anchor) {
     active=tabs.length-1;
     await select(id,{show:!!id,reset:true,anchor});
 }
-async function select(id,{remember=true,anchor,reset=false,show=true,snapshot,autoScale=false}={}) {
+async function select(id,{remember=true,anchor,reset=false,show=true,snapshot,autoScale=false,keepView=false,neighborhood}={}) {
     const scroll=id===currentId&&!show?$('.read-scroll')?.scrollTop:0;
     const serial=++revision;
     ++routeSerial;
     const read=id&&(show||!workspace.classList.contains('hiddenReader'));
-    const [data,article,links]=await Promise.all([snapshot??query(id,autoScale),read?api('read',{id,limit:4000000}):null,
+    const [data,article,links]=await Promise.all([snapshot??query(neighborhood||id,autoScale),read?api('read',{id,limit:4000000}):null,
         read?api('connections',{id,...options()}):{items:[],total:0,retained:[]}]);
     if (serial!==revision) return;
-    if (data!==graph) install(data);
+    if(data.unchanged){
+        if(graph?.view!==data.unchanged)throw Error('View changed');
+        graph.suggestions=data.suggestions;
+        graph.peers=data.peers;
+    }
+    const reused=data===graph||!!data.unchanged;
+    if(!reused)install(data);
     const row=article||names.get(id);
-    route=null;
+    if(!keepView)route=null;
     currentId=id||null;
     prefs.selected=currentId;
     prefs.omit=prefs.omit.filter(key=>key!==id);
-    if (!id) prefs.focus='';
-    else if (!prefs.focus||reset||!names.has(prefs.focus)) prefs.focus=id;
+    if (!id) {
+        if(!keepView)prefs.focus=names.has(neighborhood)?neighborhood:'';
+    } else if (!prefs.focus||reset||!names.has(prefs.focus)) prefs.focus=id;
     if (remember) {
         const t=tabs[active];
         if (currentId!==t.ids[t.at]) {t.ids.splice(++t.at,Infinity,currentId);}
@@ -453,7 +477,9 @@ async function select(id,{remember=true,anchor,reset=false,show=true,snapshot,au
         const name=field(row);
         if (!opened.includes(name)) quiet('opened',[...opened,name]);
     }
-    paintSide(); paintTabs(); paintMap(reset);
+    if(reused&&renderedVocabulary===vocabulary)selectInTree(currentId);
+    else paintSide();
+    paintTabs();paintMap(reset);
     if (id&&(reset||show)) $('.tree-node.on')?.scrollIntoView({block:'nearest'});
     if (workspace.classList.contains('hiddenReader')) inspect.replaceChildren();
     else await paintReader(anchor);
@@ -469,12 +495,12 @@ function visit(id,newTab=false,anchor,locate=false) {
 }
 async function refresh(id=currentId,show=false) {
     const seq=++revision;
-    const [queue,terms]=await Promise.all([api('pendingCount'),api('vocabulary')]);
+    const [queue,terms,snapshot]=await Promise.all([api('pendingCount'),api('vocabulary'),query(id)]);
     if (seq!==revision) return;
     vocabulary=terms;
     pending=queue;
     stars=saved('stars',[]);
-    await select(id,{reset:!currentId||show,show:show||(!currentId&&!!id&&!mobile())});
+    await select(id,{snapshot,reset:!currentId||show,show:show||(!currentId&&!!id&&!mobile())});
 }
 
 function dismiss(force=false) {
@@ -617,7 +643,10 @@ function editEvidence(index) {
     button.replaceWith(box);
     box.focus();
 }
-function editor(row,anchor,imported,initialField) {
+async function editor(row,anchor,imported,initialField) {
+    const serial=modalRevision;
+    await loadReader();
+    if(serial!==modalRevision)return;
     const newNode=!row,body=row?.markdown??imported?.markdown??'';
     draft={field:row?field(row):initialField||field(names.get(anchor)),secondaryFields:secondary(row).slice(),kind:row?kind(row):'Note',
         tags:row?.facets.tags?.slice()||[],links:anchor?[{object:anchor,predicate:defaultRelation(),basis:''}]:[]};
@@ -966,6 +995,8 @@ function affectedRows(rows) {
 }
 async function review(index) {
     const r=queue.items[index],serial=modalRevision;
+    if(['node','edit','removeNode'].includes(r.type))await loadReader();
+    if(serial!==modalRevision||!dialog.open)return;
     let content,comparison,affected;
     if (r.type==='tag'){
         content=`<div class="tag-review"><h2>${icon('tag',18)} ${esc(r.value)}</h2>
@@ -1022,7 +1053,8 @@ async function versions() {
 }
 let historical;
 async function openVersion(revisionId) {
-    const row=historical=await api('history',{id:currentId,revisionId});
+    const [row]=await Promise.all([api('history',{id:currentId,revisionId}),loadReader()]);
+    historical=row;
     modal(L("Version history",'历史版本'),`<div class="body">${draftHtml(row)}</div>${note.statements.length?'':footer('restore',L("Edit from this version",'以此版编辑'))}`);
 }
 function favorites() {

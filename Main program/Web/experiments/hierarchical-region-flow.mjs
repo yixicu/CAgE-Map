@@ -1,7 +1,9 @@
+import {scoreRoleAnalogies} from './region-role-analogy.mjs';
+
 // Input is an already-filtered single directed relation view on fine regions.
 // A coarse block's excess over degree opportunity adjusts the fine-pair prior;
 // observed fine pairs are not candidates. No hidden-edge counts or labels enter.
-export function scoreHierarchicalFlow(parent, rows, { pseudocount = 5, budget = 250_000 } = {}) {
+export function scoreHierarchicalFlow(parent, rows, { pseudocount = 5, budget = 250_000, analogy = false } = {}) {
     const n = parent.length;
     if (!Number.isSafeInteger(n * n) || !Number.isSafeInteger(budget) || budget < 0 ||
         !Number.isFinite(pseudocount) || pseudocount <= 0) throw RangeError('Invalid limits');
@@ -30,6 +32,23 @@ export function scoreHierarchicalFlow(parent, rows, { pseudocount = 5, budget = 
         const g = region[a];
         o[g] += out[a]; i[g] += incoming[a]; diagonal[g] += out[a]*incoming[a];
     }
+    let peerScores;
+    const destinations = new Uint32Array(m), sources = new Uint32Array(m);
+    if (analogy) {
+        const cells = [];
+        for (const [key,count] of coarse) {
+            if (visits === budget) return limited();
+            visits++;
+            const from = Math.floor(key/m), to = key%m;
+            if (from === to) continue;
+            cells.push({from,to,count});
+            destinations[from]++; sources[to]++;
+        }
+        const peers = scoreRoleAnalogies(m,cells,{maxVisits:budget-visits});
+        visits += peers.visits;
+        if (peers.limited) return limited();
+        peerScores = peers.scores;
+    }
     const candidates = new Map();
     for (let a=0; a<n; a++) {
         if (!out[a]) continue;
@@ -42,7 +61,17 @@ export function scoreHierarchicalFlow(parent, rows, { pseudocount = 5, budget = 
             const base = Math.max(0, o[ga]*i[gb]-(ga===gb ? diagonal[ga] : 0))/total;
             const parentCount = coarse.get(ga*m+gb)??0;
             const score = degree*(parentCount+pseudocount)/(base+pseudocount);
-            candidates.set(key,{degree,score,parentCount,parentExpected:base});
+            const row = {degree,score,parentCount,parentExpected:base};
+            if (analogy) {
+                // Treat lack of observed evidence as unknown; peer support is a
+                // positive bounded adjustment, not a path or proof.
+                const pairs = destinations[ga]*sources[gb];
+                const paths = peerScores.get(ga*m+gb)?.binary ?? 0;
+                row.analogy = pairs ? paths/pairs : 0;
+                row.backoffScore = parentCount ? score : degree;
+                row.analogyScore = parentCount ? score : degree*(1+row.analogy);
+            }
+            candidates.set(key,row);
         }
     }
     return {status:'complete',visits,candidates};

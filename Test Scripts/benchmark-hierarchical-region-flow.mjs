@@ -73,7 +73,7 @@ function evaluate(fine, coarse, edges) {
         for(const {truth,mask} of cases) {
             if(!truth.size) continue;
             const visible=[...all].filter(([key])=>!mask(key)).map(([key,w])=>[Math.floor(key/n),key%n,w]);
-            const start=performance.now(),run=scoreHierarchicalFlow(p,visible);
+            const start=performance.now(),run=scoreHierarchicalFlow(p,visible,{analogy:true});
             const ms=performance.now()-start;
             if(run.status!=='complete') throw Error('Unexpected region budget exhaustion');
             const c=run.candidates;
@@ -86,20 +86,23 @@ function evaluate(fine, coarse, edges) {
                 return a+Number(d>0)+.5*Number(d===0);
             },0);
             measurements.push({truth:truth.size, covered:[...truth].filter(k=>c.has(k)).length,
-                parentEvidence:[...truth].filter(k=>c.get(k)?.parentCount>0).length,oriented:oriented.length,
-                degreeDirectionHits:dir('degree'),hierarchyDirectionHits:dir('score'),
+                parentEvidence:[...truth].filter(k=>c.get(k)?.parentCount>0).length,
+                analogyEvidence:[...truth].filter(k=>c.get(k)?.parentCount===0&&c.get(k)?.analogy>0).length,oriented:oriented.length,
+                degreeDirectionHits:dir('degree'),hierarchyDirectionHits:dir('score'),backoffDirectionHits:dir('backoffScore'),
+                analogyDirectionHits:dir('analogyScore'),
                 visits:run.visits,ms,pool:c.size,
                 uniform:ranking(c,truth,'uniform'),degree:ranking(c,truth,'degree'),
-                hierarchical:ranking(c,truth,'score'),
+                hierarchical:ranking(c,truth,'score'),backoff:ranking(c,truth,'backoffScore'),
+                analogy:ranking(c,truth,'analogyScore'),
                 shuffled:summarize(nulls.map(x=>ranking(x.candidates,truth,'score')))});
         }
         const count=k=>measurements.reduce((s,r)=>s+r[k],0);
         reports[kind]={folds:measurements.length,truth:count('truth'),covered:count('covered'),
-            parentEvidence:count('parentEvidence'),oriented:count('oriented'),
-            direction:[count('degreeDirectionHits'),count('hierarchyDirectionHits')],
+            parentEvidence:count('parentEvidence'),analogyEvidence:count('analogyEvidence'),oriented:count('oriented'),
+            direction:[count('degreeDirectionHits'),count('hierarchyDirectionHits'),count('backoffDirectionHits'),count('analogyDirectionHits')],
             maxVisits:Math.max(...measurements.map(r=>r.visits)),maxMs:Math.max(...measurements.map(r=>r.ms)),
             avgPool:count('pool')/measurements.length,
-            ...Object.fromEntries(['uniform','degree','hierarchical','shuffled'].map(k=>[k,summarize(measurements.map(r=>r[k]))]))};
+            ...Object.fromEntries(['uniform','degree','hierarchical','backoff','analogy','shuffled'].map(k=>[k,summarize(measurements.map(r=>r[k]))]))};
     }
     return {nodes:fine.length, fine:n, coarse:m, graphEdges:edges.length,reports};
 }

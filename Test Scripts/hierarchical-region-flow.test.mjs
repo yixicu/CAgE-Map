@@ -24,3 +24,22 @@ test('diagonal fine pairs do not inflate opportunity and zero boundaries do not 
     assert(!x.candidates.has(4));
     assert.equal(scoreHierarchicalFlow([0,1,2], [[0,1,3]], {budget:1}).status,'budget-exceeded');
 });
+
+test('absent coarse cells can use directed role evidence without treating unknown as contradicted',()=>{
+    const parent = [0,0,1,1,2,2,3,3,4,4];
+    // A→V←U→B. Other edges establish visible boundary of both directions.
+    const edges = [[0,4,2],[6,4,2],[6,2,2],[8,2,2],[2,8,2],[8,0,2]];
+    const x=scoreHierarchicalFlow(parent,edges,{analogy:true});
+    const forward=x.candidates.get(2), reverse=x.candidates.get(20);
+    assert.equal(forward.parentCount,0);
+    assert.equal(forward.backoffScore,forward.degree);
+    assert.equal(forward.analogy,0.5); // two visible sources of B, one shares A's destination.
+    assert.equal(forward.analogyScore,forward.degree*1.5);
+    assert.equal(reverse.analogy,0);
+    assert.equal(reverse.analogyScore,reverse.degree);
+    const noWitness=scoreHierarchicalFlow(parent,edges.filter(([a,b])=>a!==6||b!==4),{analogy:true});
+    assert.equal(noWitness.candidates.get(2).analogy,0);
+    const capped=scoreHierarchicalFlow(parent,edges,{analogy:true,budget:8});
+    assert.equal(capped.status,'budget-exceeded');
+    assert.equal(capped.candidates.size,0);
+});

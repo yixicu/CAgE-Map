@@ -4,7 +4,7 @@ const unlabeled=new Set(['$v','$c','$d']);
 // Extract syntactic direct assertion references from a monolithic verified .mm file.
 // Scope determines the implicit hypothesis block in compressed proofs.
 // This does not prove assertions or validate the execution stack.
-export function extractProofDependencies(source) {
+export function extractProofDependencies(source, {trace = false} = {}) {
     const tokens=source.matchAll(/\$\([\s\S]*?\$\)|\S+/g);
     const read=()=>{
         for(;;){
@@ -22,6 +22,7 @@ export function extractProofDependencies(source) {
         return data;
     }
     const theorems=new Map(), axioms=new Set(), floats=new Set(), essentials=[], scopes=[];
+    const traces = trace ? new Map() : null, provable = trace ? new Set() : null;
     let incomplete=0;
     for(let label;(label=read())!==undefined;){
         if(label==='${'){scopes.push({floats:[],essentials:essentials.length});continue;}
@@ -37,6 +38,7 @@ export function extractProofDependencies(source) {
         const kind=read();
         if(!statements.has(kind)) throw Error('Unexpected statement: '+label);
         const body=until(kind==='$p'?'$=':'$.');
+        if ((kind === '$a' || kind === '$p') && body[0] === '|-') provable?.add(label);
         if(kind==='$a'){axioms.add(label);continue;}
         if(kind==='$f'){
             const v=body[1];
@@ -48,7 +50,13 @@ export function extractProofDependencies(source) {
         if(kind==='$e'){essentials.push(body);continue;}
         const proof=until('$.'),used=new Set();
         if(proof.some(t=>t.includes('?'))){incomplete++;continue;}
-        const add=ref=>{if(axioms.has(ref)||theorems.has(ref)) used.add(ref);};
+        const ordered = trace ? [] : null;
+        const add=ref=>{
+            if(axioms.has(ref)||theorems.has(ref)) {
+                used.add(ref);
+                ordered?.push(ref);
+            }
+        };
         if(proof[0]==='('){
             const end=proof.indexOf(')');
             if(end<1) throw Error('Invalid compressed proof '+label);
@@ -72,9 +80,10 @@ export function extractProofDependencies(source) {
             if(number) throw Error('Unterminated compressed proof code '+label);
         } else for(const token of proof) add(token);
         theorems.set(label,[...used]);
+        traces?.set(label,ordered);
     }
     if(scopes.length) throw Error('Unterminated Metamath scope');
-    return {theorems,axioms,incomplete};
+    return {theorems,axioms,incomplete,...(trace ? {traces,provable} : {})};
 }
 
 export function maskBridge(graph,hidden){

@@ -15,6 +15,13 @@ export function maskNodes(regions,edges,hidden) {
         index[a]<0||index[b]<0 ? [] : [[index[a],index[b]]])};
 }
 
+// Keep the initial evaluation mask fixed; only reorder the background cuts.
+export function clusterRemainder(regions,order,prefix,regionOrder) {
+    const bins=new Map(regionOrder.map(r=>[r,[]]));
+    for(const i of order.slice(prefix))bins.get(regions[i]).push(i);
+    return order.slice(0,prefix).concat([...bins.values()].flat());
+}
+
 export function totalVariation(p,q) {
     let l1=0;
     for(const [k,v] of p)l1+=Math.abs(v-(q.get(k)??0));
@@ -34,7 +41,7 @@ const distribution=(g,neighbors)=>{
     return m;
 };
 
-function evaluate(g,edges) {
+function evaluate(g,edges,{blocked=false}={}) {
     const pre=g.map(()=>new Set()),post=g.map(()=>new Set());
     for(const [a,b] of edges)if(a!==b){pre[b].add(a);post[a].add(b);}
     const scored=new Map();
@@ -43,20 +50,26 @@ function evaluate(g,edges) {
         scored.set(i,{up:distribution(g,pre[i]),down:distribution(g,post[i])});
     }
     const ratios=[.1,.3,.5],runs=Object.fromEntries(ratios.map(f=>[f,[]]));
+    const homes=[...new Set(g)];
     for(let seed=0;seed<10;seed++){
         const order=ranked(g,seed);
         // Same targets at all rates for this seed; extra deletions are NOT scored.
-        const targets=order.slice(0,Math.floor(.1*g.length)).filter(i=>scored.has(i));
+        const prefix=Math.floor(.1*g.length);
+        const targets=order.slice(0,prefix).filter(i=>scored.has(i));
+        const cuts=blocked?clusterRemainder(g,order,prefix,
+            homes.map(h=>[createHash('sha256').update('blocked-region-v1:'+seed+':'+h).digest('hex'),h])
+                .sort().map(([,h])=>h)):order;
         for(const f of ratios) {
-            const hidden=new Set(order.slice(0,Math.floor(f*g.length)));
+            const hidden=new Set(cuts.slice(0,Math.floor(f*g.length)));
             const visible=maskNodes(g,edges,hidden);
             const t=performance.now();
             const summary=summarizeBridgeRoles(visible.regions,visible.edges);
-            const row={targets:targets.length,scored:0,noLocal:0,up:0,down:0,globalUp:0,globalDown:0,
+            const row={targets:targets.length,scored:0,noLocal:0,noHome:0,up:0,down:0,globalUp:0,globalDown:0,
                 visits:summary.visits,summaryMs:performance.now()-t};
             if(summary.status==='complete'&&summary.global.count)for(const i of targets){
                 const h=summary.homes.get(g[i]),q=scored.get(i);
                 if(!h?.count)row.noLocal++;
+                if(!h)row.noHome++;
                 // A home absent from the visible graph falls back to global, never the intact graph.
                 for(const side of ['up','down']) {
                     row[side]+=totalVariation(h?.[side]??summary.global[side],q[side]);
@@ -68,10 +81,10 @@ function evaluate(g,edges) {
         }
     }
     const totals=Object.fromEntries(Object.entries(runs).map(([f,rows])=>{
-        const result={targets:0,scored:0,noLocal:0,up:0,down:0,globalUp:0,globalDown:0,
+        const result={targets:0,scored:0,noLocal:0,noHome:0,up:0,down:0,globalUp:0,globalDown:0,
             maxVisits:0,maxSummaryMs:0,betterSeedsUp:0,betterSeedsDown:0};
         for(const row of rows) {
-            for(const key of ['targets','scored','noLocal','up','down','globalUp','globalDown'])
+            for(const key of ['targets','scored','noLocal','noHome','up','down','globalUp','globalDown'])
                 result[key]+=row[key];
             result.maxVisits=Math.max(result.maxVisits,row.visits);
             result.maxSummaryMs=Math.max(result.maxSummaryMs,row.summaryMs);
@@ -86,14 +99,16 @@ function evaluate(g,edges) {
 }
 
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
-    const [physPath,mizarPath,pdePath]=process.argv.slice(2);
+    const [physPath,mizarPath,pdePath,mode]=process.argv.slice(2);
+    const opts={blocked:mode==='--blocked'};
+    if(mode!==undefined&&!opts.blocked)throw Error('Unknown option '+mode);
     if(!pdePath)throw Error('Usage: benchmark-batch-region-roles physlib.json MPTP2078 PDEAtlas');
     const phys=JSON.parse(readFileSync(physPath,'utf8'));
     const mizar=readMizar(mizarPath),pde=parseCards(readCards(pdePath));
     console.log(JSON.stringify({
         physlib:evaluate(phys.nodes.map(([,,m])=>m.split('.').slice(0,3).join('.')),
-            indexed(phys.nodes.map(([id])=>id),phys.edges)),
-        mizar:evaluate([...mizar.nodes.values()],indexed([...mizar.nodes.keys()],mizar.edges)),
-        pdeAtlas:evaluate(pde.nodes.map(x=>x.chapter+':'+x.fine),pde.edges.map(e=>[e.from,e.to]))
+            indexed(phys.nodes.map(([id])=>id),phys.edges),opts),
+        mizar:evaluate([...mizar.nodes.values()],indexed([...mizar.nodes.keys()],mizar.edges),opts),
+        pdeAtlas:evaluate(pde.nodes.map(x=>x.chapter+':'+x.fine),pde.edges.map(e=>[e.from,e.to]),opts)
     },null,2));
 }

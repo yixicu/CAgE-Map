@@ -52,8 +52,8 @@ function asset(path) {
     if (path==='/brand.ico') return join(installed?join(root,'App'):root,'M42-knowledge-graph.ico');
     if (path==='/markdown.js') return join(modules,'markdown-it/dist/markdown-it.min.js');
     if (/^\/(?:katex\.min\.(?:css|js)|fonts\/KaTeX_[\w-]+\.woff2?)$/.test(path)) return join(modules,'katex/dist',path.slice(1));
-    if (path==='/'||/^\/settings(?:\/(?:appearance|graph|editor|vocabulary|maps|updates))?$/.test(path)) return join(import.meta.dirname,'client/index.html');
-    if (/^\/(?:app\.mjs|surfaces\.mjs|universe\.mjs|stellar\.mjs|optics\.mjs|galaxy\.mjs|milkyway\.webp|soundtrack\.mjs|score\.mjs|nocturne\.mjs|tides\.mjs|aurora\.mjs|flight\.mjs|outline\.mjs|transfer\.mjs|storage\.mjs|artwork\.mjs|review\.mjs|settings\.mjs|choices\.mjs|preferences\.mjs|export\.mjs|graph\.mjs|space\.mjs|disc\.mjs|cloud\.mjs|signals\.mjs|selection\.mjs|motion\.mjs|field-view\.mjs|currents\.mjs|branches\.mjs|layout\.mjs|relief\.mjs|context\.mjs|latex\.mjs|render\.mjs|icons\.mjs|map\.css)$/.test(path))
+    if (path==='/'||/^\/settings(?:\/(?:appearance|graph|editor|vocabulary|maps|guide|updates))?$/.test(path)) return join(import.meta.dirname,'client/index.html');
+    if (/^\/(?:app\.mjs|guide\.mjs|pictures\.mjs|surfaces\.mjs|universe\.mjs|stellar\.mjs|optics\.mjs|galaxy\.mjs|milkyway\.webp|soundtrack\.mjs|score\.mjs|nocturne\.mjs|tides\.mjs|aurora\.mjs|flight\.mjs|outline\.mjs|transfer\.mjs|storage\.mjs|artwork\.mjs|review\.mjs|settings\.mjs|choices\.mjs|preferences\.mjs|export\.mjs|graph\.mjs|space\.mjs|disc\.mjs|cloud\.mjs|signals\.mjs|selection\.mjs|motion\.mjs|field-view\.mjs|currents\.mjs|branches\.mjs|layout\.mjs|relief\.mjs|context\.mjs|latex\.mjs|render\.mjs|icons\.mjs|map\.css)$/.test(path))
         return join(import.meta.dirname,'client',path.slice(1));
 }
 async function handle(req,res) {
@@ -71,6 +71,18 @@ async function handle(req,res) {
     const path=req.url;
     if (req.method==='GET') {
         if (path==='/health') return reply(200,{library,ready:true});
+        const match=/^\/figure\/([a-zA-Z0-9_-]{1,96})\/([a-f0-9]{64})$/.exec(path);
+        if(match){
+            if(!req.headers.cookie?.split(/; */).includes(cookie))return reply(403,{error:'Access denied'});
+            try{
+                const figure=await dispatch(true,'figure',{digest:match[2]},match[1]);
+                if(figure&&['image/png','image/webp'].includes(figure.mime)){
+                    res.writeHead(200,{'Content-Type':figure.mime,'Content-Length':figure.content.byteLength});
+                    return res.end(figure.content);
+                }
+            }catch{/* A map switch invalidates old URLs. */}
+            return reply(404,{error:'Illustration unavailable'});
+        }
         const file=asset(path);
         if (!file || !existsSync(file)) return reply(404,{error:'Not found'});
         const type={'.mjs':'text/javascript','.js':'text/javascript','.css':'text/css','.ico':'image/x-icon','.webp':'image/webp',
@@ -107,7 +119,8 @@ async function handle(req,res) {
         }
         const {name,args,mapId}=dbUpload?{name:'databasePackage',args:Buffer.concat(chunks),mapId:req.headers['x-map-id']}:
             JSON.parse(Buffer.concat(chunks).toString());
-        if (path==='/transfer'&&!['importGraph','inspectGraph','newMap'].includes(name)) return reply(400,{error:'Invalid request'});
+        if (name==='figure')return reply(400,{error:'Invalid request'});
+        if (path==='/transfer'&&!['importGraph','inspectGraph','newMap','create','revise'].includes(name)) return reply(400,{error:'Invalid request'});
         const result=await dispatch(web,name,args,mapId);
         if (result?.json!==undefined) {
             res.writeHead(200,{'Content-Type':'application/json; charset=utf-8'});

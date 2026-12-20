@@ -128,7 +128,15 @@ try {
     const [hello,mapping,bound,created,childResult,...changes]=lines.trim().split('\n').map(line=>JSON.parse(line).result);
     assert.equal(hello.serverInfo.version,version);
     assert.equal(mapping.tools.some(t=>t.name==='createMany'),tagReview);
-    assert.equal(mapping.tools.length,tagReview?17:removals?16:15);
+    // Old installations can share the same version. Check the staged catalog's
+    // capability separately and retain the exact historical tool counts.
+    const catalogPath=join(stage,'App/Web/catalog.mjs');
+    const catalog=existsSync(catalogPath)?readFileSync(catalogPath,'utf8'):'';
+    const hasAnalogies=catalog.includes("tool('roleAnalogies',"),hasFlow=catalog.includes("tool('knowledgeFlow',");
+    assert.equal(mapping.tools.filter(t=>t.name==='roleAnalogies').length,Number(hasAnalogies));
+    assert.equal(mapping.tools.filter(t=>t.name==='knowledgeFlow').length,Number(hasFlow));
+    assert.equal(mapping.tools.filter(t=>t.name!=='roleAnalogies'&&t.name!=='knowledgeFlow').length,tagReview?17:removals?16:15);
+    assert.equal(mapping.tools.length,(tagReview?17:removals?16:15)+Number(hasAnalogies)+Number(hasFlow));
     assert.equal(JSON.parse(bound.content[0].text).matched,true);
     assert.equal(JSON.parse(created.content[0].text).status,'pending');
     if(bundled){

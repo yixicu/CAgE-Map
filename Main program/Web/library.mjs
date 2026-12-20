@@ -1,7 +1,7 @@
 const { initializeServerCore } = await import('../Trilium/apps/server/src/core_init.ts');
 const { becca, becca_loader, cls, getSql, sql_init } = await import('../Trilium/packages/trilium-core/src/index.ts');
 const store = await import('../Trilium/apps/server/src/services/knowledge_store.ts');
-const { currentNodes,storedNodes } = await import('../Trilium/apps/server/src/services/knowledge_queries.ts');
+const { currentNodes,storedNodes,readKnowledgeFlowSnapshot } = await import('../Trilium/apps/server/src/services/knowledge_queries.ts');
 import { createHash,randomUUID } from 'node:crypto';
 import { context } from '../Trilium/packages/trilium-core/src/services/knowledge/conditions.ts';
 import { findPath, projectRelations } from '../Trilium/packages/trilium-core/src/services/knowledge/relations.ts';
@@ -10,7 +10,9 @@ import {positionSpace} from './spatial.mjs';
 import { observeContacts } from '../Trilium/packages/trilium-core/src/services/knowledge/organization.ts';
 import { prove } from '../Trilium/packages/trilium-core/src/services/knowledge/inference.ts';
 import { validate } from './catalog.mjs';
-import { snapshot,planImport,databasePackage } from './exchange.mjs';
+import { readRoleAnalogies } from './role-analogies.mjs';
+import { readKnowledgeFlow } from './knowledge-flow-reader.mjs';
+import { snapshot,unpackFigures,planImport,databasePackage } from './exchange.mjs';
 import { example } from './sample.mjs';
 import { flowDirections } from './client/relief.mjs';
 
@@ -561,8 +563,11 @@ function history({id,revisionId}) {
     return {...row,markdown,facets:row.priorFacets?facets:node.facets,id,version:node.version};
 }
 
+function putFigures(rows){
+    for(const row of rows)db().execute('INSERT OR IGNORE INTO kg_figures(digest,mime,content) VALUES(?,?,?)',row);
+}
 function importGraph({data,requestId},commit) {
-    const {fresh,counts,conflicts,conflictCount}=planImport(data,all,currentNodes);
+    const {fresh,figures,counts,conflicts,conflictCount}=planImport(data,all,currentNodes);
     if (!commit) return {counts,conflicts,conflictCount};
     check(!conflictCount,'Graph ID conflict');
     identifier(requestId);
@@ -572,6 +577,7 @@ function importGraph({data,requestId},commit) {
     // Nested changeKnowledge calls use SQLite savepoints. Publication and vocabulary commit together.
     try {
         db().transactional(()=>{
+            putFigures(figures);
             if (decisions.length) {
                 store.changeKnowledge({actor:'graph-transfer',origin:'imported',channel:'web',canReview:false},requestId,
                     {action:'add',parentNoteId:'root',nodes,assertions,supports},scope());
@@ -590,11 +596,21 @@ function importGraph({data,requestId},commit) {
 }
 function run(name,args,owner) {
     if (owner.canReview) {
-        if ((name==='create'||name==='revise')&&args.newTags) {
-            const {newTags,...note}=args;
+        if(name==='figure'){
+            check(/^[0-9a-f]{64}$/.test(args.digest),'Invalid illustration');
+            return one('SELECT mime,content FROM kg_figures WHERE digest=?',[args.digest]);
+        }
+        if ((name==='create'||name==='revise')&&(args.newTags||args.figures)) {
+            const {newTags=[],figures,...note}=args;
             validate(name,note,true);
             check(Array.isArray(newTags)&&newTags.every(tag=>note.tags?.includes(tag)&&!/[\u0000-\u001f]/.test(tag)),'Invalid term');
-            return write(name,note,owner,newTags);
+            if(!figures)return write(name,note,owner,newTags);
+            const rows=unpackFigures([note],figures);
+            if(note.dryRun)return write(name,note,owner,newTags);
+            return db().transactional(()=>{
+                if(!one('SELECT 1 FROM kg_batches WHERE actor=? AND requestId=?',[owner.actor,note.requestId]))putFigures(rows);
+                return write(name,note,owner,newTags);
+            });
         }
         if (name==='databasePackage') return databasePackage(args,currentNodes);
         if (name==='summary') return current(args.id,humanVerified);
@@ -718,6 +734,8 @@ function run(name,args,owner) {
         }
         case 'locate': return store.locateKnowledge(scope(),owner,id,view(args),{limit:count(limit??5),tolerance:.001,lens:args.lens});
         case 'observe': return graph(args);
+        case 'roleAnalogies': return readRoleAnalogies(args,{one,store,scope,context,contactWeight});
+        case 'knowledgeFlow': return readKnowledgeFlow(args,{one,readKnowledgeFlowSnapshot,scope,context,contactWeight});
         case 'hypotheses': return graph(args,owner.canReview,true);
         case 'reason': return proofs(args);
         case 'pending': return proposals(owner,args);

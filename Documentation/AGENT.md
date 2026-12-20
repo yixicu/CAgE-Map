@@ -49,6 +49,8 @@ CLI 可用 `命令 首参数 --参数 值`，或 `命令 -` 从标准输入读�
 |`path`|导航 `id, target [given, predicateFilter, depth, direction]`|状态、各步原断言及逆行标记|
 |`suggest`|找邻近点 `id [scale, given, predicateFilter, limit]`|可达分数、路径、并列|
 |`observe`|比较尺度 `id [round, destinationRound, lens, given, predicateFilter, limit]`|可选层、单元、流、预测与局部范围|
+|`roleAnalogies`|已知主领域的结构类比 `[given, predicateFilter, limit]`|对读组 `items`、可见断言 `evidence`、过滤范围 `scope` 和分区 `partition`|
+|`knowledgeFlow`|按主领域核查知识流 `[view, field, side, partner, fromField, toField, viaField, includeReach, given, predicateFilter, limit, offset]`|可见范围、领域汇总、分页记录与方向证据，各视图参数见下文|
 |`hypotheses`|找无直接关系的候选 `id [lens, method, round, destinationRound, viaRound, includeWeak, given, predicateFilter, radius, limit]`|`items` 两端成员和各尺度记录、`evidence` 原始关系、`weakCount` 与搜索范围|
 |`reason`|解释 `id [given]`|正式语句、前提和证明轨迹。`unregistered` 表示没有登记形式语句|
 |`locate`|预估位置 `id [given, lens, limit]`|锚点、候选、层次及组织投影|
@@ -75,6 +77,71 @@ CLI 可用 `命令 首参数 --参数 值`，或 `命令 -` 从标准输入读�
 - `hypotheses` 支持 `observe` 的五个视角。省略层级自动抽样。`method` 可选 `interfaces` 共享接口、`context` 上层背景或 `analogy` 结构类比。`viaRound` 指接口层或外层，类比忽略它。`limit` 默认 8，范围 1–40。大库 `radius` 默认 3，范围 1–12。
 - 优先看 `alignment.repeated`、`scales`、`examples[].evidence`。`includeWeak=true` 才返回弱线索。`gap=true` 的两条关系落在不同成员上，不能拼成路径。`score` 仅在同一方法和档次中比较。`limited`、`local` 或 `exhausted` 时先缩小问题或指定层级，`interrupted` 给出中断的尺度组合。
 - 候选仅供复核。确认依据、条件和方向后，按委托另行提交 `link`。不可把候选当事实、前提或证明，不能自动提交。
+
+### 核查已知主领域中的结构类比
+
+以下命令适用于本仓库准备好依赖并启动对应服务后的源码目录，使用项目指定的 Node 24。本地源码新增此功能，未更新现有安装版。先核对 `workspace` 的图库、ID 和 `matched: true`，再用同一连接调用。MCP 用 `tools/call`，例如 `{"name":"roleAnalogies","arguments":{"limit":3}}`。不需要锚点，不写入，不自动提案。
+
+```powershell
+$node=& '.\Main program\Node.ps1'
+$kg='.\Main program\Web\kg.mjs'
+$env:CARNOT_LIBRARY='review'
+$env:CAGE_MAP_ID='default'
+& $node $kg workspace
+& $node $kg roleAnalogies
+& $node $kg roleAnalogies --limit 3
+```
+
+- 只读对比当前图库中前提、中介和用途的重复组合。只用人工主领域判同，缺省或空数组归入 `Unfiled`。只接收 `given`、`predicateFilter` 和 `limit`。不接受锚点、分区或层号。跨层流动见 `observe`，按节点查找候选关系见 `hypotheses`，定位见 `locate`。
+- 只用当前可见、审核通过、版本有效的节点和断言。谓词精确匹配和条件各至多 64 项，仅条件成立的联系参与。去掉继承、未知方向、自环、零权与零置信。按依据到用途定向，例如 uses 反向、derives 正向。相反方向都有票则两边都排除，同向平行断言合并一次。用 `scope` 核对筛选计数，用 `evidence` 的断言 ID、原主宾、方向和合并数回查，可结合 `neighbors` 阅读。
+- 每项 `items` 对比 2–4 个有向主领域对。两份 `witnesses` 的中介和端区互不重叠，`paths` 可逐边检查它们如何经过同一中心。示范属于其他端点。本组 `environment` 左边记录进入端区的前提，右边记录离开端区的用途，两者不能拼成通路。`extension` 标示外延，fork 是并列边。节点 ID 只为证据定位。
+- 每对的 `directCount` 计同向直连节点对，`directAssertions` 包括平行断言。`route` 只查穿过另一个领域内部的有向通路，超过 12 条边时仅标存在、中介与长度，`omitted=true`。没有这种通路仍可能经其他路径可达。天然留空、不同用途和并行关系都能产生相同结构。分数只排对读次序，不能判断缺失、预测未知领域或节点，也不表示概率。
+- `limit` 默认 5，范围 1–5。看 `rank` 和 `tierSize`，同分同名次，超出名额的同分档全收回。检查 `tiedFirst`、`tied`、`truncated`、`limited` 和 `reason`。示范不足、余项歧义、两侧重叠或全部已有单区旁路时可空答。整库存储超过 12,000 点或 60,000 条断言、活动主领域超过 128 或计算超限时明确拒绝，不抽样。结果 JSON 上限 96 KiB，必要时整档收回并标记 `responseLimit`。
+
+### 按主领域核查知识流
+
+`knowledgeFlow` 需要本仓库包含该工具的 CLI 和配套源码后端。当前桌面安装版未替换。后端只读本次授权范围内的节点 ID、主领域及已审关系的必要字段，不读正文、标签或副领域，不跨请求缓存。
+
+在仓库根目录，确认对应的源码服务已准备并启动。将下方库名与图库 ID 换成服务实际使用的值。先核对 `workspace` 返回的库名、图库 ID 和 `matched: true`。MCP 连接也应在 `tools/list` 中看到 `knowledgeFlow`。
+
+```powershell
+$node=& '.\Main program\Node.ps1'
+$kg='.\Main program\Web\kg.mjs'
+$env:CARNOT_LIBRARY='review'
+$env:CAGE_MAP_ID='default'
+& $node $kg workspace
+& $node $kg knowledgeFlow
+```
+
+从返回的 `fields[].field` 选取两个不同名称，替换示例中的“基础”和“应用”。在同一窗口查来往、双向距离和从基础通向应用的路线。
+
+```powershell
+& $node $kg knowledgeFlow --view field --field '基础' --side downstream
+& $node $kg knowledgeFlow --view pair --fromField '基础' --toField '应用' --includeReach true
+& $node $kg knowledgeFlow --view reach --field '应用' --side upstream --partner '基础'
+```
+
+MCP 可传 `{"name":"knowledgeFlow","arguments":{"view":"pair","fromField":"基础","toField":"应用","includeReach":true}}` 给 `tools/call`。其中 `true` 为 JSON 布尔值。参数按视图选取，`upstream` 查依据，`downstream` 查用途。
+
+|视图|必填与可选|读法|
+|---|---|---|
+|overview（默认）|无|按主领域列非空方向格和域内量。fields 含孤点所在领域。|
+|field|field，可选 side|列本域的外部供给者、使用者和双向伙伴数。可单看一侧，域内量另列。|
+|pair|fromField、toField，可选布尔值 includeReach|比较正反方向格并翻阅原断言。两域间无直连也能在 comparison 比较其第三方基础和用途。两域相同时只查域内。|
+|peers|field、side|按相同的第三方点或领域比较分工。|
+|transfer|fromField、toField，可选 viaField，各域互异|查经单个第三域实际接通的入口、出口及边。transfer 的总分母含单侧伙伴，transfer.both 只计具备两段的域。指定中介后逐点查看。|
+|bridges|可选 field|查各域如何接续跨域边。指定领域后逐边查看同点接续、域内接续、仅回原域或当前未见接续。后者不能当作真实终点。|
+|reach|field、side，可选不同的 partner|从本域全部可见点出发，按沿真实边最少跨域次数、再按总步数排序，两项都相同则并列。指定伙伴后逐边翻阅一条最优路径，上游查询仍按依据到用途展示。|
+
+**两域没有直连时也能查距离。** 例如只有“基础的 a → 中介的 x → 应用的 b”，应用中另一个点没有联系。此时 pair 的 `forward.count` 和 `reverse.count` 都是 0，明细为空。开启双向距离后，`routes.forward` 给出 2 次跨域、2 步、覆盖 1/2，`routes.reverse` 为 `unreachable`。上面最后一条命令从应用逆查，展示仍按 a → x → b 排列。若前后两边落在中介内不同且接不上的点，压缩图虽有两步，真实状态为 `compressedOnly`。
+
+- 主领域按名称精确匹配，未设时归 `Unfiled`。只计可见、审核通过、版本有效且满足条件的联系。可传 `given` 和按原名匹配的 `predicateFilter`，各至多 64 项。后者为空数组时不选任何谓词。给定条件的 scope、name、unit 合计最多 65,536 个 UTF-16 代码单元。
+- 从依据指向用途，`uses` 反向，`derives` 正向。同向平行断言计一个点对。相反投票冲突或仅有未知方向的点对不计入有向量，可查 pair 明细。矛盾谓词单独排除。按 ID、原始 subject/object 和归向 from/to 核查。同一跨域数量可能由少数点贡献，`balance` 给出删零或一点后的净量范围。pair 用正向减反向，field 用全部域外输出减输入。
+- 角色比较剔除自身域内及双方互连。F 按第三领域、N 按同一实际点分别对两侧份额取较小值求和，无可比分母为 null。短分叉或汇合只提供查阅证据。reach 的 `fieldHops` 仅作下界，`compressedOnly` 说明压成领域后可达、实际未接通。到达一个点也不能推及整域。
+- 仅 pair 接受 `includeReach`。省略或传 `false` 只查原有内容。两域不同且传 `true` 时，同一次读取另给 `routes.forward`（fromField 到 toField）和 `routes.reverse`（toField 到 fromField）。两行各自对应起点的 reach 下游列表，按跨域次数再按总步数并列排名。`reachableNodes` 和 `totalNodes` 都数各自目标域的点，未接通时实际距离和名次为 null。分页仍按原断言，路线摘要各页都有。要查具体路径和必经点，请用 reach 指定伙伴。
+- 仅在 reach 指定 partner 时核查必经点。若跳过一个点及其全部联系后，供给域任一点都无法沿原方向到达用途域任一点，该点才算必经。允许改用两端其他节点和更长路线。`mandatory.total` 为必经点总数，`source`、`target`、`intermediate` 分别计供给域、用途域、其他域的必经点。上游反查仍按依据到用途解释。逐边的 `fromMandatory`、`toMandatory` 标记两端，连续两步共享的节点只计一次。每页摘要相同，按 `nextOffset` 续查。
+- 有路且总数为零表示任删一个点仍有路。无真实路线时 `mandatory` 为 null。受限时看 `limited` 和 `reason`，不作断路判断。单条展示路线不能说明其他路线不存在。transfer 与 bridges 里 `omitted` 标明省略的长段。所有观察仅限当前快照，不作证明或预测。
+- `limit` 默认 50，范围 1–200。`offset` 默认 0，范围 0–10 亿。按 `nextOffset` 翻页至 null，响应最多 196,608 字节，必要时按完整记录提前分页。每次重读当前图，图有变动时请重查。读取前先查整库行数，超过 12,000 个节点或 60,000 条断言会拒绝，未审核或不可见记录也占此预算。可见主领域至多 256 个。`limited=true` 时按 reason 核对限额，不可解释为空图或不可达。
 
 ### 批量写入与标签审核
 

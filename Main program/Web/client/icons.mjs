@@ -1,4 +1,5 @@
 const paths={
+  picture:'M4 3h16q2 0 2 2v14q0 2-2 2H4q-2 0-2-2V5q0-2 2-2ZM2 17l6-6 5 5 3-3 6 6M16 8a2 2 0 1 0 0 .01',
   music:'M9 17V5l11-2v12M9 9l11-2M9 17a3.5 2.8 0 1 1-7 0 3.5 2.8 0 1 1 7 0M20 15a3.5 2.8 0 1 1-7 0 3.5 2.8 0 1 1 7 0',
   pauseMusic:'M6 4h4v16H6zM14 4h4v16h-4z',
   nextMusic:'M5 5l11 7-11 7zM19 5v14',
@@ -59,8 +60,8 @@ export function icon(name,size=18) {
 export function esc(value='') {
     return String(value).replace(/[&<>"']/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x]));
 }
-export function btn(name,title,action=name,extra='',label='') {
-    return `<button type="button" data-action="${action}" title="${esc(title)}" aria-label="${esc(title)}" ${extra}>${icon(name)}${label}</button>`;
+export function btn(name,title,action=name,extra='',label='',hint=true) {
+    return `<button type="button" data-action="${action}" ${hint?'title="'+esc(title)+'"':''} aria-label="${esc(title)}" ${extra}>${icon(name)}${label}</button>`;
 }
 export const colors=['#a78df0','#62bde1','#f1aa68','#45c8a0','#ed87af','#b9ca67','#6c9bea'];
 export const kind=n=>n?.facets?.kind?.[0]??'Note';

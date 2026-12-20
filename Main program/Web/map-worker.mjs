@@ -14,7 +14,10 @@ const {openLibrary}=await import(installed?'../Engine/library.mjs':'./library.mj
 const dispatch=await openLibrary(sample,fresh);
 parentPort.on('message',({seq,web,name,args})=>{
     // Serialize here. Some internal navigation results have non-cloneable methods.
-    try {parentPort.postMessage({seq,result:{json:JSON.stringify(dispatch(web,name,args))}});}
+    try {
+        const result=dispatch(web,name,args);
+        parentPort.postMessage({seq,result:web&&name==='figure'?result:{json:JSON.stringify(result)}});
+    }
     catch (e) {parentPort.postMessage({seq,error:e.message||'Invalid request',field:e.field,expected:e.expected});}
 });
 parentPort.postMessage({ready:true});

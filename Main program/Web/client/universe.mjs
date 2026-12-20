@@ -16,7 +16,15 @@ function prepare(model){
     const marks=[...fields].map(([title,rows])=>({
         ...bounds(rows),title,color:rows[0].color,fieldMark:true,count:rows.length
     })).sort((a,b)=>b.count-a.count);
-    return {marks,all:bounds(model.nodes),byId:new Map(model.nodes.map(p=>[p.id,p]))};
+    // Spread names across the sky once per scene. Search stays in size order.
+    const rest=marks.slice(0,24),anchors=[];
+    while(rest.length){
+        const next=rest.shift();
+        anchors.push(next);
+        for(const p of rest)p.gap=Math.min(p.gap??Infinity,distance(next.xyz,p.xyz));
+        rest.sort((a,b)=>b.gap*Math.sqrt(b.count)-a.gap*Math.sqrt(a.count));
+    }
+    return {marks,anchors,all:bounds(model.nodes),byId:new Map(model.nodes.map(p=>[p.id,p]))};
 }
 
 
@@ -123,10 +131,10 @@ function floatReader(host,signal,offset){
 export function universe(host,actions,menu,scene,mode,L,config,save){
     const abort=new AbortController(),{signal}=abort,reduced=matchMedia('(prefers-reduced-motion: reduce)');
     const eco=mode==='eco',ratio=Math.min(devicePixelRatio,eco?1:1.5);
-    const button=(key,symbol,label,caption='')=>'<button type="button" data-nav="'+key+'" title="'+label+'" aria-label="'+label+'">'+icon(symbol,17)+caption+'</button>';
+    const button=(key,symbol,label,caption='')=>'<button type="button" data-nav="'+key+'" aria-label="'+label+'">'+icon(symbol,17)+caption+'</button>';
     host.replaceChildren();
-    host.innerHTML='<canvas class="flight" tabindex="0" aria-label="'+L('Space map','星图')+'"></canvas>'+
-        '<div class="bearings"></div><div class="flight-deck">'+
+    host.innerHTML='<div class="bearings"></div><canvas class="flight" tabindex="0" aria-label="'+L('Space map','星图')+'"></canvas>'+
+        '<div class="flight-deck">'+
         button('aim','focus',L('Navigation · aim and lock','导航 · 瞄准锁定'),L('Navigate','导航'))+
         button('find','search',L('Find destination','查找目的地'))+
         '<span class="destination" role="status"></span>'+
@@ -143,10 +151,11 @@ export function universe(host,actions,menu,scene,mode,L,config,save){
     const targets=$('.targets'),input=$('.targets input'),label=$('.destination'),beacons=$('.bearings');
     buttons.north.hidden=true;
     input.placeholder=L('Node or field','节点或领域');input.setAttribute('aria-label',input.placeholder);
-    let cam,view,fitDistance,prefs,model,all,marks=[],byId,selection,lock,hover,cursor,drag,journey;
+    let cam,view,fitDistance,prefs,model,all,marks=[],anchors=[],byId,selection,lock,hover,cursor,drag,journey;
     let nav=false,dirty=true,raf=0,last=0,paused=false,hops=[],step=0,stamp,previous,lead=[];
     let shift=0,offset=0,boost=0;
     floatReader(host,signal,x=>{offset=x;invalidate();});
+    let lastNames;
     let sunrise=-Infinity;
     const near=[],rendererChanged=loaded=>{
         if(loaded) sunrise=performance.now();
@@ -215,7 +224,7 @@ export function universe(host,actions,menu,scene,mode,L,config,save){
             view.galaxy=clamp(config.galaxy,0,150)*.01*skyExposure(view,fitDistance,all.xyz);
             view.fade=fade*fade*(3-2*fade);
             engine.paint(view,model.nodes,model.edges,near,ratio);
-            bearings();
+            if(journey&&lock?.fieldMark)projectMark(lock);
             const zoom=document.getElementById('zoom');
             if(zoom)zoom.textContent=Math.round(fitDistance/cam.d*100)+'%';
             dirty=false;
@@ -287,40 +296,43 @@ export function universe(host,actions,menu,scene,mode,L,config,save){
         label.textContent=(route?(step+(journey?2:1))+' / '+hops.length+'  ·  ':'')+
             (dest?(dest.fieldMark?'◇  ':'')+dest.title:!model?.nodes.length?L('No visible nodes','无可见节点'):
                 nav?L('Aim at a star or field','瞄准星球或领域'):'');
-        label.title=label.textContent;
         label.hidden=!label.textContent;
     }
-    function bearings(){
+    function projectMark(p){
+        project(view,p);
+        p.aimX=p.x;p.aimY=p.y;
+        p.off=p.d<=.12||p.x<0||p.y<0||p.x>=view.w||p.y>=view.h;
+    }
+    // Names belong to the sky. Never dock an off-camera field to a screen edge.
+    function bearings(used){
         const {w,h}=view,placed=[];
-        if(journey&&lock?.fieldMark){
-            project(view,lock);
-            lock.aimX=lock.x;lock.aimY=lock.y;
-            lock.off=lock.d<=.12||lock.x<0||lock.y<0||lock.x>w||lock.y>h;
-        }
-        if(journey)return;
-        for(const p of marks){
-            project(view,p);
-            p.aimX=p.x;p.aimY=p.y;
-            const off=p.off=p.d<=.12||p.x<0||p.y<0||p.x>w||p.y>h;
-            if(!p.el)continue;
+        const detail=clamp(1-cam.d/(fitDistance*.64),0,1);
+        const size=Math.round((w<640?14:16)+detail*6);
+        const budget=Math.max(2,Math.min(16,Math.floor(w*h/(54000+detail*104000))));
+        beacons.style.fontSize=size+'px';
+        beacons.style.setProperty('--light',(.58-.30*detail).toFixed(2));
+        if(lock?.fieldMark&&!lock.el)projectMark(lock);
+        for(const p of anchors){
+            projectMark(p);
             p.el.classList.toggle('locked',p===lock);
-            const half=p.half;
-            let dx=p.x-w/2,dy=p.y-h/2;
-            if(p.d<0&&Math.abs(dx)+Math.abs(dy)<1)dx=w;
-            const k=off?Math.min((w*.5-half-18)/(Math.abs(dx)||1),(h*.5-104)/(Math.abs(dy)||1)):1;
-            p.x=clamp(w/2+dx*k,half+12,w-half-12);
-            p.y=clamp(h/2+dy*k-(off?0:Math.min(h*.32,p.r*.86+22)),86,h-112);
             p.shown=false;
-            for(let i=0;i<8;i++){
-                const y=p.y+(i%2?1:-1)*Math.ceil(i/2)*32;
-                if(near.some(a=>a.r>35&&Math.abs(a.x-p.x)<a.r+half&&Math.abs(a.y-y)<a.r+14))continue;
-                if(y<78||y>h-96||placed.some(a=>Math.abs(a.y-y)<31&&Math.abs(a.x-p.x)<half+a.half+12))continue;
-                p.y=y;p.shown=true;placed.push(p);break;
+            const half=p.half=Math.min(165,p.em*size/2);
+            if(!p.off&&(placed.length<budget||p===lock)){
+                const x=p.x,gap=clamp(p.r*.55+14,24,74);
+                const edge=Math.min(x-half,w-x-half);
+                if(edge>5)for(const y of [p.y-gap,p.y+gap]){
+                    if(y<60||y>h-78)continue;
+                    if(near.some(a=>Math.abs(a.x-x)<a.r+half+12&&Math.abs(a.y-y)<a.r+19))continue;
+                    if(used.some(a=>Math.abs(a.x-x)<a.half+half+9&&Math.abs(a.y-y)<size+9))continue;
+                    if(placed.some(a=>Math.abs(a.x-x)<a.half+half+22&&Math.abs(a.y-y)<size*2.6))continue;
+                    p.shown=true;p.y=y;placed.push(p);
+                    p.el.style.setProperty('--edge-fade',clamp(Math.min(edge-5,y-60,h-78-y)/36,.12,1).toFixed(2));
+                    p.el.style.width=2*half+'px';
+                    p.el.style.transform='translate('+Math.round(x-half)+'px,'+Math.round(y-size*.75)+'px)';
+                    break;
+                }
             }
             p.el.hidden=!p.shown;
-            if(!p.shown)continue;
-            p.el.classList.toggle('off',off);
-            p.el.style.transform='translate('+Math.round(p.x-half)+'px,'+Math.round(p.y-13)+'px)';
         }
     }
     function ring(x,y,r,color,cross=false){
@@ -384,6 +396,7 @@ export function universe(host,actions,menu,scene,mode,L,config,save){
         for(const p of near)if(p!==selection&&p!==lock&&p!==hover&&!p.onPath)caption(p,false);
         if(!journey)for(const p of model.nodes)if(!p.onPath&&p.r<globeRadius&&
             (p.r>6.5||active?.neighbours.has(p.id))&&p!==hover&&p!==selection&&p!==lock)caption(p,false);
+        if(view!==lastNames){bearings(used);lastNames=view;}
         ctx.lineWidth=1.25;
         for(const p of lead)if(p.visible)ring(p.x,p.y,clamp(p.r+5,8,104),'#ffc889');
         if(selection?.visible&&selection!==lock)ring(selection.x,selection.y,Math.min(selection.r+6,112),'#d9e9ffa1');
@@ -399,6 +412,7 @@ export function universe(host,actions,menu,scene,mode,L,config,save){
         else if(lock===p)go(p);
         else {lock=p;nav=true;}
         for(const mark of marks)mark.el?.classList.toggle('locked',mark===lock);
+        lastNames=null;
         targets.hidden=true;update();invalidate(false);
     }
     function search(){
@@ -510,8 +524,11 @@ export function universe(host,actions,menu,scene,mode,L,config,save){
         }else if(nav)aim(p);
         else if(p?.group)actions.choose(p.group);
         else if(p)actions.visit(p.id);
-        else actions.deselect();
-    };
+        else {
+            const field=!prefs.route&&anchors.find(m=>m.shown&&Math.abs(m.x-cursor.x)<m.half&&Math.abs(m.y-cursor.y)<12);
+            if(field)aim(field);else actions.deselect();
+        }
+    }
     function show(data,settings,names,tint,reset){
         music(!!canRun(),config.musicVolume,config.musicAuto);
         const switched=settings.tab!==prefs?.tab;
@@ -528,18 +545,19 @@ export function universe(host,actions,menu,scene,mode,L,config,save){
             const next=scene(data,settings,names,tint);
             if(next.nodes.some(p=>!(p.group?.xyz??p.xyz)))throw Error(L('Missing space coordinates','缺少三维坐标'));
             model=next;
-            ({marks,all,byId}=prepare(model));
+            ({marks,anchors,all,byId}=prepare(model));
             engine.upload(model.nodes,model.edges);
             beacons.replaceChildren();
-            for(const p of marks.slice(0,24)){
+            ctx.save();ctx.font='500 18px "Segoe UI",sans-serif';
+            for(const p of anchors){
                 const el=p.el=document.createElement('button');
-                el.type='button';el.textContent=p.title;el.title=p.title+' · '+p.count;
+                el.type='button';el.textContent=p.title;
                 el.style.setProperty('--field',p.color);
                 el.onclick=()=>aim(p);el.disabled=!!settings.route;
-                p.half=Math.min(95,23+ctx.measureText(p.title).width*.65);
-                el.style.width=2*p.half+'px';
+                p.em=ctx.measureText(p.title).width/18+.12*p.title.length+.65;
                 beacons.append(el);
             }
+            ctx.restore();
             hover=cursor=null;
             if(lock)lock=lock.fieldMark?marks.find(p=>p.title===lock.title):byId.get(lock.id);
             targets.hidden=true;

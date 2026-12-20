@@ -67,6 +67,13 @@ export function initializeKnowledgeStore() {
             id TEXT PRIMARY KEY, noteId TEXT UNIQUE NOT NULL, revisionId TEXT NOT NULL, blobId TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'pending', version INTEGER NOT NULL DEFAULT 1, batch INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS kg_figures (
+            digest TEXT PRIMARY KEY, mime TEXT NOT NULL, content BLOB NOT NULL
+        ) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS kg_figure_refs (
+            node TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(node,digest)
+        ) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS kg_figure_users ON kg_figure_refs(digest,node);
         CREATE TABLE IF NOT EXISTS kg_facets (
             node TEXT NOT NULL, facet TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(node,facet,value)
         );
@@ -140,6 +147,21 @@ export function initializeKnowledgeStore() {
     `));
 }
 
+// A note keeps every illustration needed by its surviving revision history.
+export function figureIds(markdown:string) {
+    const ids=new Set<string>();
+    if(markdown.includes("cage-img:"))
+        for(const match of markdown.matchAll(/!\[[^\]\r\n]{0,240}\]\(cage-img:([a-f0-9]{64})\)/g))ids.add(match[1]);
+    return ids;
+}
+function rememberFigures(node:{id:string;markdown:string},save=true) {
+    const db=getSql();
+    for(const hash of figureIds(node.markdown)) {
+        if(!db.getValue("SELECT 1 FROM kg_figures WHERE digest=?",[hash]))throw new Error("Missing illustration");
+        if(save)db.execute("INSERT OR IGNORE INTO kg_figure_refs(node,digest) VALUES(?,?)",[node.id,hash]);
+    }
+}
+
 function requireCurrent(id:string, visible?:ReadonlySet<string>) {
     const noteId = getSql().getValue<string>(`SELECT noteId FROM (${currentNodes}) WHERE id=?`, [id]);
     if (!noteId || (visible && !visible.has(noteId))) {
@@ -189,6 +211,7 @@ function addBatch(command: Extract<Command, { action: "add" }>, batch: number, v
         db.execute("INSERT INTO kg_nodes(id,noteId,revisionId,blobId,batch) VALUES(?,?,?,?,?)",
             [input.id, note.noteId, revision.revisionId, note.blobId, batch]);
         scope?.add(note.noteId);
+        rememberFigures(input);
         insertFacets(input);
         // A proposed tag must never reach registerTerms through approval of its node.
         for(const value of input.newTags??[]){
@@ -377,6 +400,10 @@ function changeTrash(command:Extract<Command,{action:"trash"|"restore"|"purge"}>
         db.execute("DELETE FROM kg_facets WHERE node=?",[id]);
         db.execute("DELETE FROM kg_tag_requests WHERE node=?",[id]);
         db.execute("DELETE FROM kg_edits WHERE node=?",[id]);
+        const figures=db.getRows<{digest:string}>("SELECT digest FROM kg_figure_refs WHERE node=?",[id]);
+        db.execute("DELETE FROM kg_figure_refs WHERE node=?",[id]);
+        for(const {digest} of figures)db.execute(
+            "DELETE FROM kg_figures WHERE digest=? AND NOT EXISTS (SELECT 1 FROM kg_figure_refs WHERE digest=?)",[digest,digest]);
         note.deleteNote();
     }
 }
@@ -408,6 +435,7 @@ function editNode(command: Extract<Command,{action:"revise"|"decide-edit"}>, bat
         const kept=db.getRows<{value:string}>("SELECT value FROM kg_facets WHERE node=? AND facet='secondaryFields' AND value<>?",[node.id,node.facets.field?.[0]??""]);
         if (kept.length) node={...node,facets:{...node.facets,secondaryFields:kept.map(r=>r.value)}};
     }
+    rememberFigures(node,command.action==="decide-edit"||publish);
     if (command.action==="revise") {
         const prior=db.getRows("SELECT facet,value FROM kg_facets WHERE node=?",[node.id]);
         db.execute("INSERT INTO kg_edits VALUES(?,?,?,?,?,?,?,NULL)",

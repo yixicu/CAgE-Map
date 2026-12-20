@@ -1,5 +1,6 @@
 import {L} from './preferences.mjs';
 import {esc} from './icons.mjs';
+import {figureRule} from './pictures.mjs';
 
 let md,ready;
 function resource(path) {
@@ -38,6 +39,7 @@ function math(source,displayMode) {
 function parser() {
     const m=window.markdownit({html:false,linkify:false,breaks:false});
     m.disable('image');
+    figureRule(m);
     m.validateLink=url=>/^https?:\/\//i.test(url);
     m.renderer.rules.link_open=(tokens,i,options,env,self)=>{
         tokens[i].attrSet('rel','noopener noreferrer');
@@ -79,7 +81,7 @@ function parser() {
     };
     return m;
 }
-export function markdown(source,names) {
+export function markdown(source,names,pictures) {
     md??=parser();
-    return md.render(source,{names});
+    return md.render(source,{names,pictures});
 }

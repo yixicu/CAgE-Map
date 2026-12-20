@@ -6,6 +6,7 @@ import {shapes,shapeOf,glyph} from './space.mjs';
 import {storagePanel} from './storage.mjs';
 import {palettePicker,isPicture,readPicture} from './artwork.mjs';
 import {download} from './export.mjs';
+import {guide} from './guide.mjs';
 
 const root=document.querySelector('#settings');
 const demo=document.createElement('div');
@@ -35,6 +36,7 @@ const pages=()=>[
     ['appearance','sun',L('Appearance','外观')],['graph','graph',L('Graph','图谱')],
     ['maps','library',L('Maps','图谱管理')],
     ['editor','book',L('Reading & editing','阅读与编辑')],['vocabulary','tag',L('Vocabulary','词表')],
+    ['guide','info',L('Visual guide','图解指南')],
     ...(window.cageRelease?[['updates','rotate',L('Updates','更新')]]:[])
 ];
 function row(label,control) {
@@ -180,8 +182,8 @@ export function settingsPage({api,guard,manage,back,changed}) {
             <button class="back" data-action="settingsBack">${icon('left')}${L('Back to map','返回图谱')}</button>
             <nav>${all.map(([id,i,text])=>`<a href="/settings/${id}" data-page="${id}" ${page===id?'aria-current="page"':''}>${icon(i)}${text}</a>`).join('')}</nav></aside>
             <main><div class="settings-body"><header><div><small>${L('Settings','设置')}</small><h1>${label}</h1></div>
-            ${['vocabulary','updates','maps'].includes(page)?'':btn('rotate',L('Reset section','恢复本页默认值'),'resetPrefs','',L('Reset','重置'))}</header>
-            <div class="settings-grid ${page==='vocabulary'?'lexicon':''}"><div>${({appearance,graph,editor,vocabulary,updates,maps:()=>'<div id="mapStorage"></div>'})[page]()}</div>
+            ${['vocabulary','updates','maps','guide'].includes(page)?'':btn('rotate',L('Reset section','恢复本页默认值'),'resetPrefs','',L('Reset','重置'))}</header>
+            <div class="settings-grid ${page==='vocabulary'?'lexicon':''}"><div>${({appearance,guide,graph,editor,vocabulary,updates,maps:()=>'<div id="mapStorage"></div>'})[page]()}</div>
             ${page==='vocabulary'?`<div class="constellation">
                 <div class="cloud-title"><span>${L('Usage by term','词条使用量')}</span>${btn('shuffle',L('Rearrange','重新排列'),'shuffle')}</div>
                 <div class="cloud"></div></div>`:''}

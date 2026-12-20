@@ -126,17 +126,27 @@ export function readKnowledgeNavigation(visible: ReadonlySet<string>, given: rea
     return navigation(navigationSnapshot(visible,policy.moves.map(m=>m.predicate)),given,policy);
 }
 
+// Keep both map projections on the same current revision, batch and review policy.
+const verifiedMapNodes = `FROM (${currentNodes}) n JOIN kg_batches b ON n.batch=b.batch
+        WHERE n.status='verified' AND`;
+const visibleNotes = "n.noteId IN (SELECT value FROM json_each(?))";
+const verifiedMapLinks = `FROM kg_assertions a JOIN kg_batches b ON b.batch=a.batch
+                WHERE a.status='verified' AND a.subject IN (SELECT value FROM json_each(?)) ORDER BY a.id`;
+
+function visibleNote(visible: ReadonlySet<string>, noteId: string) {
+    return visible.has(noteId) && becca.getNote(noteId);
+}
+
 function graphNodes(visible: ReadonlySet<string>, center?: string) {
     const db = getSql();
     const local = center !== undefined;
     const rows = db.getRows<Summary>(`
-        SELECT ${fields} FROM (${currentNodes}) n JOIN kg_batches b ON n.batch=b.batch
-        WHERE n.status='verified' AND ${local ? `n.id IN (SELECT ?
+        SELECT ${fields} ${verifiedMapNodes} ${local ? `n.id IN (SELECT ?
             UNION SELECT object FROM kg_assertions WHERE subject=? AND status='verified'
             UNION SELECT subject FROM kg_assertions WHERE object=? AND status='verified')`
-            : "n.noteId IN (SELECT value FROM json_each(?))"} ORDER BY n.id`,
+            : visibleNotes} ORDER BY n.id`,
         local ? [center,center,center] : [JSON.stringify([...visible])])
-        .filter(row => visible.has(row.noteId) && becca.getNote(row.noteId));
+        .filter(row => visibleNote(visible, row.noteId));
     return hydrate(local && !rows.some(row=>row.id===center) ? [] : rows);
 }
 
@@ -157,12 +167,49 @@ export function readKnowledgeMap(visible: ReadonlySet<string>) {
         if (nodes.size) {
             const rows = getSql().getRows<Edge & {conditions: string}>(`
                 SELECT a.id,a.subject,a.predicate,a.object,a.weight,a.confidence,b.origin,a.conditions
-                FROM kg_assertions a JOIN kg_batches b ON b.batch=a.batch
-                WHERE a.status='verified' AND a.subject IN (SELECT value FROM json_each(?)) ORDER BY a.id`,
+                ${verifiedMapLinks}`,
                 [JSON.stringify([...nodes.keys()])]);
             for (const row of rows) if (nodes.has(row.object)) {
                 assertions.push({...row,conditions:JSON.parse(row.conditions)});
             }
+        }
+        return { nodes: [...nodes.values()], assertions };
+    });
+}
+
+/** Same authorized graph as readKnowledgeMap, with only the columns consumed by knowledgeFlow. */
+export function readKnowledgeFlowSnapshot(visible: ReadonlySet<string>) {
+    type FlowNode = { id: string; facets: { field?: string[] } };
+    type FlowEdge = Pick<Link, "id" | "subject" | "predicate" | "object" | "weight" | "confidence" | "conditions">;
+    type EdgeRow = [id: string, subject: string, predicate: string, object: string,
+        weight: number, confidence: number, conditions: string];
+
+    const db = getSql();
+    return db.transactional(() => {
+        const rows = db.getRawRows<[string, string]>(`
+            SELECT n.id,n.noteId ${verifiedMapNodes} ${visibleNotes} ORDER BY n.id`, [JSON.stringify([...visible])]);
+        const nodes = new Map<string, FlowNode>();
+        const assertions: FlowEdge[] = [];
+        for (const [id, noteId] of rows) {
+            if (visibleNote(visible, noteId)) nodes.set(id, { id, facets: {} });
+        }
+        if (!nodes.size) return { nodes: [], assertions };
+
+        // Retain isolated nodes, missing fields and all primary values. The
+        // caller handles legacy Unfiled and rejects ambiguous assignments.
+        const ids = JSON.stringify([...nodes.keys()]);
+        const primary = db.getRawRows<[string, string]>(`
+            SELECT f.node,f.value FROM json_each(?) selected CROSS JOIN kg_facets f
+            WHERE f.node=selected.value AND f.facet='field' ORDER BY f.node,f.value`, [ids]);
+        for (const [id, value] of primary) (nodes.get(id)!.facets.field ??= []).push(value);
+
+        const links = db.getRawRows<EdgeRow>(`
+            SELECT a.id,a.subject,a.predicate,a.object,a.weight,a.confidence,a.conditions
+            ${verifiedMapLinks}`, [ids]);
+        for (const [id, subject, predicate, object, weight, confidence, terms] of links) {
+            if (!nodes.has(object)) continue;
+            const conditions: Condition[] = terms === "[]" ? [] : JSON.parse(terms);
+            assertions.push({ id, subject, predicate, object, weight, confidence, conditions });
         }
         return { nodes: [...nodes.values()], assertions };
     });

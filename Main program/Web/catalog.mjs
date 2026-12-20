@@ -35,6 +35,38 @@ fields.newTags={...fields.tags,description:'Tags proposed for this node. Each na
 fields.nodes={type:'array',minItems:1,maxItems:100,description:'New nodes. links may also target IDs anywhere in this batch.',
     items:{type:'object',additionalProperties:false,required:['id','title','markdown'],
         properties:Object.fromEntries(['id','title','markdown','field','secondaryFields','kind','tags','newTags','links'].map(k=>[k,fields[k]]))}};
+// Keep CLI validation self-contained. Presence constraints are also
+// enforced here when tools are called without an MCP schema validator.
+const flowViews={
+    overview:[[],[]],
+    pair:[['fromField','toField'],['includeReach']],
+    field:[['field'],['side']],
+    peers:[['field','side'],[]],
+    transfer:[['fromField','toField'],['viaField']],
+    bridges:[[],['field']],
+    reach:[['field','side'],['partner']]
+};
+const flowTerms={...quantity};
+function validateFlow(args) {
+    const view=args.view??'overview';
+    const [required,optional]=flowViews[view];
+    for (const key of required) if (!Object.hasOwn(args,key))
+        bad('Missing '+key,key,'Required for '+view);
+    for (const key of ['field','side','partner','fromField','toField','viaField','includeReach'])
+        if (Object.hasOwn(args,key)&&!required.includes(key)&&!optional.includes(key))
+            bad('Unexpected parameter',key,'Not used for '+view);
+    if (view==='pair'&&args.includeReach&&args.fromField===args.toField)
+        bad('Same endpoints','toField','A different primary field when includeReach is true');
+    if (view==='transfer') {
+        if (args.fromField===args.toField) bad('Same endpoints','toField','A different primary field');
+        if (args.viaField===args.fromField||args.viaField===args.toField)
+            bad('Same intermediary','viaField','A third primary field');
+    }
+    if (view==='reach'&&args.field===args.partner) bad('Same partner','partner','A different primary field');
+    let units=0;
+    for (const term of args.given??[]) units+=term.name.length+term.scope.length+(term.unit?.length??0);
+    if (units>65536) bad('Invalid context size','given','At most 65536 UTF-16 units across scope, name and unit');
+}
 function tool(name,purpose,required,optional,result) {
     const names = s => s ? s.split(' ') : [];
     const args = [...names(required),...names(optional)];
@@ -45,6 +77,22 @@ function tool(name,purpose,required,optional,result) {
         properties.limit=int(1,40);
         properties.lens={...properties.lens,description:'The organizational lens. Leave rounds unspecified to sample scales, or pin either endpoint.'};
         properties.viaRound={...fields.viaRound,description:'Intermediate level for interfaces, or outer level for context. Not used by analogy.'};
+    }
+    if (name==='knowledgeFlow') {
+        properties.view={type:'string',enum:Object.keys(flowViews),default:'overview',
+            description:'overview 按主领域汇总。field 必填 field，可选 side。peers 与 reach 必填 field、side，reach 可选不同的 partner。bridges 可选 field。pair 与 transfer 必填 fromField、toField，transfer 可选 viaField，三域互异。'};
+        properties.side={type:'string',enum:['upstream','downstream']};
+        properties.includeReach={type:'boolean',description:'仅 pair 可用。不同主领域时设为 true，附上两域各自查下游时对方的距离与覆盖摘要。'};
+        for (const key of ['fromField','toField','viaField','partner']) properties[key]=fields.field;
+        properties.limit={...int(1,200),default:50};
+        properties.given={...terms,maxItems:64,items:flowTerms};
+        properties.predicateFilter={...list,maxItems:64,items:{...str,maxLength:64}};
+    }
+    if (name==='roleAnalogies') {
+        properties.limit=int(1,5);
+        properties.predicateFilter={...list,maxItems:64,items:{...str,maxLength:64}};
+        const label={...str,maxLength:120};
+        properties.given={...terms,maxItems:64,items:{...quantity,properties:{...quantity.properties,scope:label,name:label,unit:label}}};
     }
     if (name==='read') properties.limit=int(1,64000);
     if (['search','neighbors','pending'].includes(name)) properties.limit=int(1,500);
@@ -61,6 +109,8 @@ export const tools = [
     tool('path','查找条件成立的路径','id target','given predicateFilter depth direction','路径和逐步依据，不能作证明'),
     tool('suggest','按可达程度寻找候选','id','scale given predicateFilter limit','候选分数、路径与并列标记'),
     tool('observe','观察节点所在的组织与跨层流','id','round destinationRound lens given predicateFilter limit','层次、成员、流、预测和可追溯的相似候选'),
+    tool('roleAnalogies','只读对比已知主领域中的前提、中介与用途组合，无需指定节点','','given predicateFilter limit','两份真实有向示范和两侧环境支持的结构类比，仅供核查，不能判断缺失'),
+    tool('knowledgeFlow','只读核查主领域之间从依据到用途的联系及可达方向','','view field side partner fromField toField viaField includeReach given predicateFilter limit offset','当前可见范围、汇总、分页和可复核的断言，不做预测'),
     tool('reason','解释已登记的联合前提','id','given','语句和可追溯的证明状态'),
     tool('hypotheses','Find unlinked nodes or groups for review only','id','lens round destinationRound viaRound method includeWeak given predicateFilter limit radius','Ranked leads by method, levels, controls and verified evidence IDs. No inference or write.'),
     tool('locate','预估新节点的位置','id','given limit lens','锚点、跨层位置和建议'),
@@ -104,7 +154,8 @@ function verify(x,f,key) {
         if (x.value!==undefined?
             Object.keys(x).some(k=>!['name','scope','value'].includes(k)):
             !x.unit||!interval||x.min>x.max||x.min===x.max&&(x.openMin||x.openMax)||
-            x.openMin!==undefined&&x.min===undefined||x.openMax!==undefined&&x.max===undefined) fail();
+            (f===flowTerms?x.openMin:x.openMin!==undefined)&&x.min===undefined||
+            (f===flowTerms?x.openMax:x.openMax!==undefined)&&x.max===undefined) fail();
     } else if (f.type==='string') {
         if (typeof x!=='string'||(f.minLength&&!x.trim())||x.includes('\0')||x.length>f.maxLength||f.enum&&!f.enum.includes(x)) fail();
         if (f===id||f===fields.anchor||f===fields.requestId) {
@@ -132,6 +183,7 @@ export function validate(name,args,web=false) {
         const f=web&&name==='read'&&key==='limit'?int(1,4000000):spec.properties[key];
         verify(x,f,key);
     }
+    if (name==='knowledgeFlow') validateFlow(args);
     if (args.fieldScope&&!args.field) bad('Missing field','field','A field name when using fieldScope');
     if(name==='createMany'){
         const ids=new Set();

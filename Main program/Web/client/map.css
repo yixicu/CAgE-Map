@@ -426,6 +426,15 @@ dialog::backdrop { background:#1e374c40; backdrop-filter:blur(2px) }
 .term select { width:88px; flex-shrink:0 }
 .term .bounds select { width:43px }
 dialog.diff { width:min(1100px,96vw) }
+.figure { display:inline-flex; max-width:100%; padding:0; margin:6px 0; min-height:0; vertical-align:middle; cursor:zoom-in }
+.figure img { max-width:100%; max-height:min(70vh,780px); height:auto; object-fit:contain; border-radius:7px; background:#fff }
+.figure-view[open] { position:fixed; inset:0; margin:auto; width:fit-content; height:fit-content; max-width:95vw;
+    max-height:94dvh; overflow:auto; padding:0; color:var(--ink); background:var(--paper); border-radius:15px }
+.figure-view::backdrop { background:#030916cc }
+.figure-view img { display:block; max-width:95vw; max-height:82dvh; object-fit:contain; background:#fff; cursor:zoom-in }
+.figure-view.actual-size img { max-width:none; max-height:none; cursor:zoom-out }
+.figure-view button { position:fixed; top:3vh; right:3vw; font-size:23px; background:var(--paper); color:var(--ink); box-shadow:var(--card-shadow); border-radius:50% }
+.figure-view p { padding:11px 20px; font-size:14px; text-align:center; overflow-wrap:anywhere }
 dialog.editor { width:min(1250px,95vw); height:90dvh }
 dialog.editor[open] { display:flex; flex-direction:column }
 #editor { flex:1; min-height:0; display:flex; flex-direction:column }
@@ -1056,6 +1065,52 @@ dialog.queue { width:min(680px,94vw) }
 dialog .queue-reject { --solid:#ad3148 }
 
 .reader-grip { display:none }
+/* Keep the native form value, keyboard behavior and mobile fallback. */
+@supports (appearance:base-select) {
+    select:not([multiple]),select:not([multiple])::picker(select) { appearance:base-select }
+    select:not([multiple])::picker(select) {
+        background:var(--paper); color:var(--copy); border:1px solid var(--rule); border-radius:13px;
+        box-shadow:0 10px 32px #06091c30; padding:5px; margin-block:5px; min-width:max(anchor-size(width),155px);
+        max-width:min(420px,92vw); max-height:min(50vh,380px); overflow:auto; font:13px/1.45 var(--sans)
+    }
+    select:not([multiple]) option {
+        display:flex; align-items:center; gap:12px; padding:8px 11px; border-radius:8px;
+        color:var(--copy); background:transparent; min-height:34px; cursor:pointer; white-space:normal; overflow-wrap:anywhere
+    }
+    select:not([multiple]) option::checkmark { order:2; margin-left:auto; color:var(--brand) }
+    select:not([multiple]) option:checked { background:var(--wash); color:var(--brand); font-weight:600 }
+    select:not([multiple]) option:is(:hover,:focus-visible) { background:var(--hover); color:var(--ink) }
+    select:not([multiple]) option:disabled { color:var(--muted); cursor:default }
+    select::picker-icon { color:var(--muted); font-size:10px; align-self:center }
+    .map-picker select::picker-icon,#surface::picker-icon { display:none }
+    #surface::picker(select) { min-width:180px }
+    #depth,.lens select { border-radius:7px; padding:5px 7px }
+    #depth:hover,.lens select:hover { background:var(--hover) }
+}
+.settings-grid:has(.atlas) { grid-template-columns:minmax(0,1fr) }
+.atlas { color:var(--copy); padding-bottom:20px }
+.atlas h2 { font-size:16px; margin:32px 0 14px; color:var(--ink) }
+.atlas h2:first-child { margin-top:0 }
+.sketches { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:18px 12px }
+.sketches:has(>div:nth-child(5)) { grid-template-columns:repeat(5,minmax(0,1fr)) }
+.view-sketch { --guide-gold:#db9342; display:block; width:100%; height:auto; color:var(--muted); border-radius:14px; background:var(--panel) }
+.body>.view-sketch { max-width:235px; margin:4px auto 20px }
+.sketches b { display:block; color:var(--ink); margin:9px 0 3px }
+.atlas p { font-size:13px; line-height:1.55; margin-bottom:5px }
+.mouse-keys,.map-keys { display:grid; gap:15px; grid-template-columns:repeat(4,1fr); font-size:13px }
+.map-keys { grid-template-columns:repeat(3,1fr) }
+.mouse-keys>div,.map-keys>div { display:flex; align-items:center; gap:10px }
+.mouse-keys svg { width:32px; flex:none; color:var(--muted) }
+.map-keys svg { color:var(--brand); flex:none }
+@media(max-width:1100px){
+    .sketches:has(>div:nth-child(5)) { grid-template-columns:repeat(3,minmax(0,1fr)) }
+}
+@media(max-width:760px){
+    .mouse-keys,.map-keys,.sketches,.sketches:has(>div:nth-child(5)) { grid-template-columns:repeat(2,minmax(0,1fr)) }
+    #settings nav,#settings nav:has([data-page=updates]) { display:flex; overflow:auto }
+    #settings nav a { min-width:74px }
+}
+
 /* The full reader and phone layout retain their original reading surface. */
 @media(min-width:761px) {
     #panes.in-space { position:relative; isolation:isolate }
@@ -1106,15 +1161,12 @@ dialog .queue-reject { --solid:#ad3148 }
 .bearings { pointer-events:none; transition:opacity .18s ease-out }
 #universe[data-flying] .bearings { opacity:0; visibility:hidden }
 @media(prefers-reduced-motion:reduce){ .bearings { transition:none } }
-.bearings button { position:absolute; top:0; left:0; pointer-events:auto; color:color-mix(in srgb,var(--field) 62%,white);
-    background:#09101cc9; border:none; border-radius:16px; min-height:26px; height:26px; display:block; padding:0 8px;
-    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:12px; font-weight:550; letter-spacing:.025em;
-    box-shadow:0 0 32px color-mix(in srgb,var(--field) 22%,transparent) }
-.bearings button::before { content:'\2727'; margin-right:5px; color:var(--field) }
-.bearings button.off::before { content:'\25c7' }
-.bearings button:hover { background:#1a3044 }
-.bearings button.locked { outline:1px solid #8cefff; background:#123344; color:#dcfcff }
-.aiming .bearings button,.routing .bearings button { pointer-events:none }
+.bearings button { position:absolute; top:0; left:0; color:color-mix(in srgb,var(--field) 66%,white);
+    border:none; background:transparent; height:1.5em; font:500 1em/1.5 "Segoe UI",sans-serif;
+    letter-spacing:.075em; display:block; text-align:center; padding:0; pointer-events:none;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; opacity:calc(var(--light,.5)*var(--edge-fade,1)) }
+.aiming .bearings button { opacity:calc(var(--light) + .15) }
+.bearings button:is(.locked,:focus-visible) { color:#d1f8ff; opacity:.9 }
 .flight-deck { position:absolute; bottom:22px; left:50%; transform:translateX(-50%); display:flex; align-items:center; padding:5px; gap:3px;
     max-width:95%; background:#0c1726f5; border:1px solid #789bb345; border-radius:15px; box-shadow:0 6px 26px #0006 }
 .routing .flight-deck { bottom:66px }

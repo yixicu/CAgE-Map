@@ -7,6 +7,8 @@ import {outline,extraFields,chooseField,markers,fieldNames} from './outline.mjs'
 import {esc,icon,btn,field,secondary,kind,colors} from './icons.mjs';
 import {download,exportCanvas} from './export.mjs';
 import {markdown,loadReader} from './render.mjs';
+import {attachPictures,previewFigures,bindFigures,portableMarkdown,viewFigure} from './pictures.mjs';
+import {diagram,lenses,surfaceLabels} from './guide.mjs';
 import {attachLatex} from './latex.mjs';
 import {surfaces} from './surfaces.mjs';
 import {potentialLinks} from './signals.mjs';
@@ -51,6 +53,9 @@ function localize() {
         'Resolve pending proposals first':L('Review pending changes for this term first','请先审核涉及此词条的提案'),
         'Expected CAgE graph package':L('Choose a full graph package exported by CAgE Map.','请选择由 CAgE Map 导出的整图包。'),
         'Missing graph endpoint':L('A link points outside this package.','图谱中缺少某条关系的端点。'),
+        'Missing illustration':L('An illustration is missing from this map. Reinsert its file.','当前图谱缺少配图，请重新插入原图。'),
+        'Invalid illustration':L('Damaged or unsupported illustration.','配图损坏或格式不支持。'),
+        'Illustrations too large for graph package':L('Images exceed the package limit. Copy the closed map database instead.','配图超出整图包限制，请复制已关闭的图谱数据库。'),
         'Graph ID conflict':L('ID conflict. Nothing was imported.','ID 冲突，已取消导入。'),
         'Unknown tag':L('Choose tags from the current vocabulary','请从当前词表中选择标签'),
         'Too many tags':L('Use at most 40 tags per node. Select fewer tags.','每个节点最多 40 个标签，请减少本次选择。')
@@ -116,7 +121,7 @@ async function guard(action) {
     catch(e) { notify(messages[e.message]||e.message,6000); }
 }
 async function api(name,args={}) {
-    const response=await fetch(['inspectGraph','importGraph','newMap'].includes(name)?'/transfer':'/api',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name,args,mapId:catalog?.active})});
+    const response=await fetch(args.figures||['inspectGraph','importGraph','newMap'].includes(name)?'/transfer':'/api',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name,args,mapId:catalog?.active})});
     const data=await response.json();
     if (!response.ok) throw Error(data.error);
     library=data.library+(catalog&&catalog.active!=='default'?':'+catalog.active:'');
@@ -125,10 +130,6 @@ async function api(name,args={}) {
 function options() {
     return {given:prefs.given,predicateFilter:prefs.predicateFilter};
 }
-const lenses=()=>[
-    ['whole',L('Whole nodes','整体节点')],['roles',L('Send / receive','收发角色')],
-    ['strength',L('Link strength','联系强度')],['foundations',L('Shared foundations','共同基础')],['applications',L('Shared applications','共同应用')]
-];
 function query(id,autoScale=false) {
     return api('graph',{...options(),ifView:graph?.view??null,id,autoScale,universe:prefs.surface==='universe',allNodes:prefs.surface==='universe'||prefs.allNodes,relief:prefs.surface==='strata',radius:prefs.radius,round:prefs.round,destinationRound:prefs.destinationRound,lens:prefs.lens});
 }
@@ -254,8 +255,9 @@ function paintMap(reset) {
     const stacked=prefs.surface==='strata'&&!route;
     const macro=!route&&!!(round||destinationRound);
     const space=prefs.surface==='universe';
-    const surfaceLabels={plane:L('Plane','平面'),sphere:L('Sphere','球面'),strata:L('Strata','多层'),universe:L('Universe','沉浸宇宙')};
-    const hint=surfaceLabels[prefs.surface]+L(' · Left drag to pan · Right drag to turn or tilt · Both to roll',' · 左拖平移 · 右键横拖转向，竖拖俯仰 · 双键拖动绕视线旋转');
+    const surfaces=surfaceLabels();
+    // Map actions expose their accessible names without native tooltip overlays.
+    const control=(key,name,action,attrs,label)=>btn(key,name,action,attrs,label,false);
     const scale=macro?'L'+round+(destinationRound===round?'':' → L'+destinationRound):
         stacked&&graph.companion?'L0 + L'+graph.companion.round:L('Nodes','节点');
     const expanded=!!tabs[active].controls;
@@ -265,50 +267,49 @@ function paintMap(reset) {
     ranges.push([large?'all':0,L('All nodes','全库图谱')+' · '+graph.total]);
     $('#controls').innerHTML=`<div class="toolshelf">
         <div class="map-actions">
-          ${btn('down',L('Map controls','图谱控制'),'mapTools','aria-controls="mapTools" aria-expanded="'+expanded+'"')}
-          <label class="projection" title="${hint}">${icon({plane:'plane',sphere:'sphere',strata:'layers',universe:'universe'}[prefs.surface])}
-            <select id="surface" aria-label="${L('Surface','显示曲面')}" ${route&&!space?'disabled':''}>${Object.entries(surfaceLabels).map(([k,v])=>opt(k,v,prefs.surface)).join('')}</select></label>
-          ${currentId?btn('focus',L('Center on selection','以当前节点为中心'),'focus'):''}
-          ${btn('fit',L('Fit view','适应画布'),'fit')}
+          ${control('down',L('Map controls','图谱控制'),'mapTools','aria-controls="mapTools" aria-expanded="'+expanded+'"')}
+          <label class="projection">${icon({plane:'plane',sphere:'sphere',strata:'layers',universe:'universe'}[prefs.surface])}
+            <select id="surface" aria-label="${L('Surface','显示曲面')}" ${route&&!space?'disabled':''}>${Object.entries(surfaces).map(([k,v])=>opt(k,v,prefs.surface)).join('')}</select></label>
+          ${currentId?control('focus',L('Center on selection','以当前节点为中心'),'focus'):''}
+          ${control('fit',L('Fit view','适应画布'),'fit')}
         </div>
         <div id="selectionTools" role="group" aria-label="${L('Select and move','选区移动')}" hidden>
-          ${btn('boxSelect',L('Box select (B)','矩形框选 (B)'),'pickTool','data-tool="box" aria-pressed="false"',L('Box','框选'))}
-          ${btn('lasso',L('Freehand select (L)','自由套索 (L)'),'pickTool','data-tool="lasso" aria-pressed="false"',L('Lasso','套索'))}
-          <output id="selectionCount" aria-label="${L('Selected nodes','已选节点')}" title="${L('Drag the selection or use arrow keys','拖动选区或按方向键移动')}">0</output>
-          ${btn('undo',L('Undo move (Ctrl+Z)','撤销移动 (Ctrl+Z)'),'undoMove','disabled')}
-          ${btn('check',L('Done (Esc)','完成 (Esc)'),'endSelection')}
+          ${control('boxSelect',L('Box select (B)','矩形框选 (B)'),'pickTool','data-tool="box" aria-pressed="false"',L('Box','框选'))}
+          ${control('lasso',L('Freehand select (L)','自由套索 (L)'),'pickTool','data-tool="lasso" aria-pressed="false"',L('Lasso','套索'))}
+          <output id="selectionCount" aria-label="${L('Selected nodes','已选节点')}">0</output>
+          ${control('undo',L('Undo move (Ctrl+Z)','撤销移动 (Ctrl+Z)'),'undoMove','disabled')}
+          ${control('check',L('Done (Esc)','完成 (Esc)'),'endSelection')}
         </div>
         <div id="mapTools" ${expanded?'':'hidden'}>
           <div class="map-actions secondary-actions">
-          ${btn('filter',L('View & filters','视角与筛选'),'filter',filtering?'class="accent"':'')}
-          ${btn('legend',L('Link legend','连线图例'),'legend',prefs.hidden.length?'class="accent"':'')}
-          ${route?'':btn('signals',L('Potential links','潜在联系'),'signals','aria-controls="signals" aria-pressed="'+!!tabs[active].signals+'"')}
-          ${space?'':'<i></i>'}${space?'':btn('pan',L('Free pan','自由拖拽'),'pan','aria-pressed="'+!!prefs.pan+'"')}
-          ${space?'':btn('pickArea',L('Select and move','选区移动'),'selectArea','aria-controls="selectionTools" aria-pressed="false"')}
-          ${(!macro||stacked)&&prefs.omit.length?btn('rotate',L("Restore hidden nodes",'恢复隐藏节点'),'unhide'):''}
-          ${graph.local&&graph.nodes.length<neighborhoodLimit&&prefs.radius<12&&!route?btn('expand',L("Load more neighbors",'继续加载周边'),'extendView'):''}
+          ${control('filter',L('View & filters','视角与筛选'),'filter',filtering?'class="accent"':'')}
+          ${control('legend',L('Link legend','连线图例'),'legend',prefs.hidden.length?'class="accent"':'')}
+          ${route?'':control('signals',L('Potential links','潜在联系'),'signals','aria-controls="signals" aria-pressed="'+!!tabs[active].signals+'"')}
+          ${space?'':'<i></i>'}${space?'':control('pan',L('Free pan','自由拖拽'),'pan','aria-pressed="'+!!prefs.pan+'"')}
+          ${space?'':control('pickArea',L('Select and move','选区移动'),'selectArea','aria-controls="selectionTools" aria-pressed="false"')}
+          ${(!macro||stacked)&&prefs.omit.length?control('rotate',L("Restore hidden nodes",'恢复隐藏节点'),'unhide'):''}
+          ${graph.local&&graph.nodes.length<neighborhoodLimit&&prefs.radius<12&&!route?control('expand',L("Load more neighbors",'继续加载周边'),'extendView'):''}
           </div>
           <div class="range-zoom">
             <label>${icon('graph',16)}<select aria-label="${L("Neighborhood","图谱范围")}" id="depth" ${route||space?'disabled':''}>${ranges.map(([k,v])=>opt(k,v,space?(large?'all':0):large&&prefs.allNodes?'all':depth)).join('')}</select></label>
-            <div class="zoom">${btn('minus',L("Zoom out",'缩小'),'out')}<button id="zoom" title="${L("Reset zoom","恢复比例")}" data-action="fit">100%</button>${btn('add',L("Zoom in",'放大'),'in')}</div>
+            <div class="zoom">${control('minus',L("Zoom out",'缩小'),'out')}<button id="zoom" aria-label="${L("Reset zoom","恢复比例")}" data-action="fit">100%</button>${control('add',L("Zoom in",'放大'),'in')}</div>
           </div>
           <div class="lens">${icon('layers',16)}
             <select id="lens" aria-label="${L('Organization','组织方式')}" ${route?'disabled':''}>${lenses().map(([k,v])=>opt(k,v,lens)).join('')}</select>
-            ${btn('info',L('About this view','关于此视角'),'lensInfo',graph.analysis?.limited?'class="accent"':'')}
+            ${control('info',L('About this view','关于此视角'),'lensInfo',graph.analysis?.limited?'class="accent"':'')}
           </div>
           <label class="scale">${icon('graph',16)}
             <input id="scale" type="range" min="0" max="${graph.rounds.at(-1)}" step="1" value="${route?0:round}" aria-label="${L("Scale","观察尺度")}" ${route||graph.rounds.length===1?'disabled':''}>
-            <output title="${stacked&&graph.companion?L('Auto-selected upper layer','自动选择的上层'):''}">${scale}</output>
+            <output>${scale}</output>
           </label>
         </div>
         <div id="signals" aria-live="polite" hidden></div></div>`;
     if (route) {
         const {ids,path}=route;
         const reversed=path.filter(h=>h.reversed).length;
-        const hint=L('Numbers show step order. Arrows keep the recorded direction.','编号表示行进顺序，箭头保持原有关系方向。');
-        $('#controls').insertAdjacentHTML('beforeend',`<div class="trail floater" title="${hint}">${icon('route',16)}
+        $('#controls').insertAdjacentHTML('beforeend',`<div class="trail floater" >${icon('route',16)}
           <span>${esc(title(ids[0]))}</span>${icon('arrow',15)}<span>${esc(title(ids.at(-1)))}</span>
-          <small>${path.length} ${L(path.length===1?'step':'steps','步')}${reversed?` · ${reversed} ${L('backward','逆向')}`:''}</small>${btn('close',L('Clear path','清除路径'),'clearRoute')}</div>`);
+          <small>${path.length} ${L(path.length===1?'step':'steps','步')}${reversed?` · ${reversed} ${L('backward','逆向')}`:''}</small>${control('close',L('Clear path','清除路径'),'clearRoute')}</div>`);
     }
     map.show(displayGraph(),{...prefs,route,tab:tabs[active]},names,tint,reset);
     syncSignals();
@@ -326,7 +327,7 @@ function paintHeader() {
     const floating=prefs.surface==='universe';
     const grips=floating?['n','s','w','e','nw','ne','sw','se'].map(edge=>
         `<i class="reader-grip" data-edge="${edge}" style="cursor:${edge}-resize" aria-hidden="true"></i>`).join(''):'';
-    inspect.innerHTML=`${grips}<div class="inspect-bar" ${floating?'title="'+L('Drag to move · Double-click to reset size and position','拖动移动 · 双击恢复大小和位置')+'"':''}>
+    inspect.innerHTML=`${grips}<div class="inspect-bar">
       <div class="seg">${[['article',L("Read",'正文')],['relations',L("Links",'关联')],['explore',L("Explore",'探索')]].map(([id,label])=>
           `<button data-action="section" data-section="${id}" class="${section===id?'on':''}">${label}${id==='relations'?'<small>'+connections.total+'</small>':''}</button>`).join('')}</div>
       <div>${btn(wide?'shrink':'expand',wide?L("Back to map",'返回图谱'):L("Expand reader",'展开阅读'),'wide')}${btn('close',L("Close reader",'收起阅读栏'),'hideReader')}</div></div>
@@ -514,12 +515,14 @@ function dismiss(force=false) {
     dirty=false;
     modalRevision++;
     if (dialog.contains($('#notice'))) document.body.append($('#notice'));
+    pictures?.dispose();pictures=null;
     dialog.close();
     queue=confirmation=reviewItem=null;
     dialog.replaceChildren();
     return true;
 }
 function modal(heading,body,cls='') {
+    pictures?.dispose();pictures=null;
     modalRevision++;
     if (dialog.contains($('#notice'))) document.body.append($('#notice'));
     dirty=false;
@@ -575,7 +578,7 @@ async function pick(key) {
     pop.showModal();
     await search();
 }
-let draft;
+let draft,pictures;
 const pill=(label,action,props='')=>`<button type="button" class="pill" data-action="${action}" ${props}>${esc(label)}${icon('down',13)}</button>`;
 const named=(name,label)=>pill(label,'pick','data-key="'+name+'"');
 const relationOptions=()=>vocabulary.predicates.map(t=>t.value);
@@ -662,12 +665,15 @@ async function editor(row,anchor,imported,initialField) {
         ${newNode?btn('add',L('Add link','添加关联'),'pick','class="pill" data-key="append"',L('Add link','添加关联')):''}</div>
         <div id="infoChips"></div>${newNode?'<div id="draftLinks"></div>':''}
         </details><div class="editorbar"><b>Markdown</b>${btn('link',L("Insert internal link",'插入内部链接'),'wiki')}
+            ${btn('picture',L("Insert image",'插入配图'),'picture')}
             <button type="button" data-action="math" aria-label="${L("Insert formula","插入公式")}" title="${L("Insert formula","插入公式")}">∑</button>${btn('book',L("Toggle preview",'切换预览'),'preview')}</div>
         <div class="split"><textarea aria-label="${L('Markdown','Markdown 正文')}" name="markdown" spellcheck="false" placeholder="${L("Write Markdown or LaTeX…","输入 Markdown 或 LaTeX…")}" required>${esc(body)}</textarea>
-            <article id="preview">${markdown(body,names)}</article></div>
+            <article id="preview"></article></div>
         <div class="foot"><span>${newNode?'':row.id===currentId&&!edges.length?'v'+row.version:L("Editing title or text reopens link review",'修改标题或正文后，关联将保留并待复核')}</span>
         ${btn('check',L("Save",'保存'),'saveNode','class="primary"',L("Save",'保存'))}</div></form>`,'editor'+(config.preview?'':' source-only'));
     const el=$('#editor');
+    pictures=attachPictures(el,{guard,insert,initial:imported?.images});
+    $('#preview').innerHTML=markdown(body,names,pictures.items);
     attachLatex(el.elements.markdown,config,L);
     infoChips();
     if (newNode) paintLinks();
@@ -686,7 +692,7 @@ async function editor(row,anchor,imported,initialField) {
         if (e.target.name!=='markdown') return;
         clearTimeout(preview);
         preview=setTimeout(()=>{
-            if (el.isConnected) $('#preview').innerHTML=markdown(el.elements.markdown.value,names);
+            if (el.isConnected) previewFigures($('#preview'),markdown(el.elements.markdown.value,names,pictures.items));
         },130);
     };
 }
@@ -776,6 +782,8 @@ async function save(action) {
             const newTags=tags.filter(value=>!vocabulary.tags.some(t=>t.value===value));
             const args={...data,id,field,secondaryFields,kind,tags,...(newTags.length?{newTags}:{}),...(links.length?{links}:{}),requestId:state.request};
             if (state.version) args.version=Number(state.version);
+            const figures=await pictures.collect(data.markdown);
+            if(figures.length)args.figures=figures;
             await api(state.version?'revise':'create',args);
             section='article';
             quiet('opened',[...new Set([...saved('opened',[]),field])]);
@@ -832,7 +840,7 @@ function lensInfo() {
     const profile=lens==='foundations'||lens==='applications';
     const label=lenses().find(([k])=>k===lens)[1];
     modal(label,`<div class="body">
-        <p>${description[lens]}</p>
+        ${diagram(lens)}<p>${description[lens]}</p>
         ${profile?`<p>${L('A → B means A uses B for Uses, Requires, Instance of and Reduces to. Derives, Defines and Implies run the other way.','Uses、Requires、Instance of、Reduces to 及对应中文关系中，A → B 表示 A 依赖 B。Derives、Defines、Implies 方向相反。')}</p>
         <p>${L('Overlap = 1 − Hellinger distance². Broadly shared inputs count less. Each example shows one supporting pair of links.','相近度 = 1 − 海林格距离²。普遍共享的依据权重较低，每个示例列出一对支持它的关系。')}</p>`:''}
         ${analysis?`<p>${L('Dotted rings mark nearby groups. Group scores divide their shared affinity by the geometric mean of their total affinity.','虚线环标出相近单元。组间分数为两组间的亲密度之和，除以两组各自总亲密度的几何平均。')}</p><p>${L('Only reviewed links with satisfied conditions contribute. Contradictions do not add affinity. Groups never create assertions.','仅使用已审核且条件满足的联系。矛盾关系不增加亲密度，聚合不会写入断言。')}</p>
@@ -1203,7 +1211,7 @@ const tree=outline({sidebar,api,guard,modal,dialog,footer,input,editor,commit,vi
 async function exportFile(markdownOnly) {
     if (markdownOnly) {
         const row=note.markdown===undefined?await api('read',{id:note.id,limit:4000000}):note;
-        download(row.id+'.md',new Blob([row.markdown],{type:'text/markdown;charset=utf-8'}));
+        download(row.id+'.md',new Blob([await portableMarkdown(row.markdown)],{type:'text/markdown;charset=utf-8'}));
         dismiss();
         return;
     }
@@ -1445,6 +1453,8 @@ async function handle(button,event) {
         case 'create':case 'extend':closeSide();return editor(null,action==='extend'?currentId:null);
         case 'edit':return editor(note);
         case 'preview':dialog.classList.toggle(!mobile()&&!config.preview?'source-only':'previewing');return;
+        case 'picture':return pictures.choose();
+        case 'viewFigure':return viewFigure(button);
         case 'wiki':return pick('wiki');
         case 'chooseMeta':return chooseMeta(button);
         case 'removeTag':dirty=true;draft.tags=draft.tags.filter(t=>t!==q);infoChips();return;
@@ -1568,7 +1578,7 @@ async function changeRange(control) {
 }
 document.addEventListener('keydown',e=>{
     const mod=e.ctrlKey||e.metaKey;
-    if (workspace.inert) return;
+    if (workspace.inert||e.target.closest('.figure-view')) return;
     if (!$('#settings').hidden) {
         if (e.key==='Escape') backToMap();
         return;
@@ -1706,6 +1716,7 @@ async function start() {
     } else if (location.hash.startsWith('#n/')) id=decodeURIComponent(location.hash.slice(3));
     const directSettings=location.pathname.startsWith('/settings')?location.pathname:null;
     catalog=await api('maps');
+    bindFigures(catalog.active);
     await refresh(id);
     if (directSettings) {
         history.replaceState(null,'',directSettings);

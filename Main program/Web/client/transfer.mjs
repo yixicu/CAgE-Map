@@ -1,6 +1,7 @@
 import {locationPicker,bindLocation} from './storage.mjs';
 import {L} from './preferences.mjs';
 import {icon,btn,esc} from './icons.mjs';
+import {unpackMarkdown,packedImages} from './pictures.mjs';
 
 const limit=96*1024*1024;
 const label=file=>file.name.replace(/\.[^.]+$/,'').trim();
@@ -62,22 +63,22 @@ export function transfers({api,guard,modal,dialog,footer,input,editor,changeMap,
         if (!items.length) return;
         if (items.reduce((n,f)=>n+f.size,0)>limit) throw Error(L('Selection exceeds 96 MiB','所选文件超过 96 MiB'));
         if (mode==='map'||mode==='merge') return packageFile(items[0],mode==='merge');
-        const nodes=[];
+        const nodes=[],images=new Map();
         for (const source of items) {
-            const markdown=await source.text();
+            const markdown=await unpackMarkdown(await source.text(),images);
             if (!/\.(md|markdown|txt)$/i.test(source.name)||markdown.length>4000000||markdown.includes('\0')||!markdown.trim())
                 throw Error(L('Invalid text or size in ','内容或大小无效 ')+source.name);
             nodes.push({id:'n-'+crypto.randomUUID(),title:label(source).slice(0,200)||'Untitled',markdown,statements:[]});
         }
-        if (mode==='single') return editor(null,null,nodes[0]);
+        if (mode==='single') return editor(null,null,{...nodes[0],images});
         modal(L('Import nodes','批量导入节点'),`<form class="form">
             <label>${L('Primary field','主领域')}<select name="field">${fields().map(f=>`<option ${f==='Unfiled'?'selected':''}>${esc(f)}</option>`).join('')}</select></label>
             <div class="file-list">${nodes.map(n=>`<div>${icon('file',15)} ${esc(n.title)}</div>`).join('')}</div>
             ${footer('importBatch',L('Import & approve','导入并核准')+' · '+nodes.length)}</form>`);
-        submit('importBatch',form=>{
+        submit('importBatch',async form=>{
             const field=form.elements.field.value;
             const terms=[{facet:'field',value:field},{facet:'kind',value:'Note'}];
-            return merge({format:'CAgE.Map/1',terms,assertions:[],supports:[],
+            return merge({format:'CAgE.Map/1',terms,figures:await packedImages(images),assertions:[],supports:[],
                 nodes:nodes.map(n=>({...n,facets:{field:[field],kind:['Note']}}))});
         });
     }
